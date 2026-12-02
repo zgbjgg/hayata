@@ -4493,7 +4493,7 @@ tool_loop_provider_error_is_preserved_in_agent_state_test() ->
                 tool_loop_error => {
                     llm_failed,
                     #{
-                        code => provider_error,
+                        code => provider_error, retryable => false,
                         reason => adapter_call_failed
                     }
                 }
@@ -4559,7 +4559,7 @@ tool_loop_invalid_provider_response_is_preserved_in_agent_state_test() ->
             #{
                 tool_loop_error => {
                     llm_failed,
-                    #{code => invalid_response}
+                    #{code => invalid_response, retryable => false}
                 }
             },
             Result

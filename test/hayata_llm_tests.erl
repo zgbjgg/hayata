@@ -49,7 +49,7 @@ generate_rejects_model_mismatch_test() ->
 
     ?assertEqual(
         {error, #{
-            code => invalid_request,
+            code => invalid_request, retryable => false,
             reason => model_mismatch
         }},
         hayata_llm:generate(config(), Request)
@@ -58,7 +58,7 @@ generate_rejects_model_mismatch_test() ->
 generate_rejects_missing_messages_test() ->
     ?assertEqual(
         {error, #{
-            code => invalid_request,
+            code => invalid_request, retryable => false,
             reason => invalid_messages
         }},
         hayata_llm:generate(config(), #{})
@@ -103,7 +103,7 @@ generate_stream_propagates_consumer_error_test() ->
 
     ?assertEqual(
         {error, #{
-            code => cancelled,
+            code => cancelled, retryable => false,
             reason => {
                 consumer_rejected_event,
                 subscriber_unavailable
@@ -118,7 +118,7 @@ generate_stream_propagates_consumer_error_test() ->
 
 generate_stream_rejects_invalid_consumer_test() ->
     ?assertEqual(
-        {error, #{code => invalid_request}},
+        {error, #{code => invalid_request, retryable => false}},
         hayata_llm:generate_stream(
             config(),
             valid_request(),
@@ -151,7 +151,7 @@ generate_rejects_invalid_tool_calls_test() ->
     },
 
     ?assertEqual(
-        {error, #{code => invalid_response}},
+        {error, #{code => invalid_response, retryable => false}},
         hayata_llm:generate(Config, valid_request())
     ).
 
@@ -161,7 +161,7 @@ generate_rejects_missing_message_test() ->
     },
 
     ?assertEqual(
-        {error, #{code => invalid_response}},
+        {error, #{code => invalid_response, retryable => false}},
         hayata_llm:generate(Config, valid_request())
     ).
 
@@ -171,7 +171,7 @@ generate_rejects_invalid_message_role_test() ->
     },
 
     ?assertEqual(
-        {error, #{code => invalid_response}},
+        {error, #{code => invalid_response, retryable => false}},
         hayata_llm:generate(Config, valid_request())
     ).
 
@@ -181,7 +181,7 @@ generate_rejects_invalid_message_content_test() ->
     },
 
     ?assertEqual(
-        {error, #{code => invalid_response}},
+        {error, #{code => invalid_response, retryable => false}},
         hayata_llm:generate(Config, valid_request())
     ).
 
@@ -193,7 +193,7 @@ generate_rejects_invalid_finish_reason_test() ->
     },
 
     ?assertEqual(
-        {error, #{code => invalid_response}},
+        {error, #{code => invalid_response, retryable => false}},
         hayata_llm:generate(Config, valid_request())
     ).
 
@@ -205,7 +205,7 @@ generate_rejects_tool_calls_finish_reason_without_calls_test() ->
     },
 
     ?assertEqual(
-        {error, #{code => invalid_response}},
+        {error, #{code => invalid_response, retryable => false}},
         hayata_llm:generate(Config, valid_request())
     ).
 
@@ -217,7 +217,7 @@ generate_rejects_tool_calls_with_stop_finish_reason_test() ->
     },
 
     ?assertEqual(
-        {error, #{code => invalid_response}},
+        {error, #{code => invalid_response, retryable => false}},
         hayata_llm:generate(Config, valid_request())
     ).
 
@@ -234,7 +234,7 @@ generate_stream_normalizes_adapter_exception_test() ->
 
     ?assertEqual(
         {error, #{
-            code => provider_error,
+            code => provider_error, retryable => false,
             reason => adapter_call_failed
         }},
         hayata_llm:generate_stream(
@@ -251,7 +251,7 @@ generate_stream_normalizes_consumer_exception_test() ->
 
     ?assertEqual(
         {error, #{
-            code => cancelled,
+            code => cancelled, retryable => false,
             reason => {
                 consumer_rejected_event,
                 consumer_failed
@@ -271,7 +271,7 @@ generate_stream_rejects_invalid_consumer_result_test() ->
 
     ?assertEqual(
         {error, #{
-            code => cancelled,
+            code => cancelled, retryable => false,
             reason => {
                 consumer_rejected_event,
                 invalid_consumer_result
@@ -296,7 +296,7 @@ generate_stream_rejects_invalid_final_response_test() ->
     end,
 
     ?assertEqual(
-        {error, #{code => invalid_response}},
+        {error, #{code => invalid_response, retryable => false}},
         hayata_llm:generate_stream(
             Config,
             valid_request(),
@@ -315,7 +315,7 @@ generate_stream_stops_after_consumer_rejection_test() ->
 
     ?assertEqual(
         {error, #{
-            code => cancelled,
+            code => cancelled, retryable => false,
             reason => {
                 consumer_rejected_event,
                 subscriber_unavailable
@@ -356,7 +356,7 @@ generate_stream_stops_non_cooperative_adapter_test() ->
 
     ?assertEqual(
         {error, #{
-            code => cancelled,
+            code => cancelled, retryable => false,
             reason => {
                 consumer_rejected_event,
                 subscriber_unavailable
@@ -488,7 +488,7 @@ generate_stream_rejects_invalid_event_from_non_cooperative_adapter_test() ->
 
     ?assertEqual(
         {error, #{
-            code => invalid_response,
+            code => invalid_response, retryable => false,
             reason => invalid_stream_event
         }},
         hayata_llm:generate_stream(
@@ -519,7 +519,7 @@ generate_stream_rejects_malformed_event_from_non_cooperative_adapter_test() ->
 
     ?assertEqual(
         {error, #{
-            code => invalid_response,
+            code => invalid_response, retryable => false,
             reason => invalid_stream_event
         }},
         hayata_llm:generate_stream(
@@ -550,7 +550,7 @@ generate_stream_rejects_invalid_event_data_from_non_cooperative_adapter_test() -
 
     ?assertEqual(
         {error, #{
-            code => invalid_response,
+            code => invalid_response, retryable => false,
             reason => invalid_stream_event
         }},
         hayata_llm:generate_stream(
@@ -581,7 +581,7 @@ generate_stream_rejects_invalid_event_type_from_non_cooperative_adapter_test() -
 
     ?assertEqual(
         {error, #{
-            code => invalid_response,
+            code => invalid_response, retryable => false,
             reason => invalid_stream_event
         }},
         hayata_llm:generate_stream(
@@ -612,7 +612,7 @@ generate_stream_rejects_concurrent_callback_after_invalid_event_test() ->
 
     ?assertEqual(
         {error, #{
-            code => invalid_response,
+            code => invalid_response, retryable => false,
             reason => invalid_stream_event
         }},
         hayata_llm:generate_stream(
@@ -706,7 +706,7 @@ generate_stream_rejects_inconsistent_generation_id_test() ->
 
     ?assertEqual(
         {error, #{
-            code => invalid_response,
+            code => invalid_response, retryable => false,
             reason => inconsistent_generation_id
         }},
         hayata_llm:generate_stream(
@@ -763,7 +763,7 @@ llm_stream_rejects_inconsistent_generation_id_test() ->
 
     ?assertEqual(
         {error, #{
-            code => invalid_response,
+            code => invalid_response, retryable => false,
             reason => inconsistent_generation_id
         }},
         Result
