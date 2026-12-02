@@ -64,10 +64,11 @@ capabilities(Config) ->
                 {error, Reason} ->
                     normalize_error(Reason);
                 _ ->
-                    {error, #{code => invalid_response}}
+                    {error, hayata_llm_error:new(invalid_response)}
             end;
         {error, Reason} ->
-            {error, #{code => invalid_request, reason => Reason}}
+            {error, hayata_llm_error:new(invalid_request,
+                #{reason => Reason})}
     end.
 
 %% @doc Generates a normalized response using the configured model.
@@ -87,10 +88,11 @@ generate(Config, Request) ->
                 {error, Reason} ->
                     normalize_error(Reason);
                 _ ->
-                    {error, #{code => invalid_response}}
+                    {error, hayata_llm_error:new(invalid_response)}
             end;
         {error, Reason} ->
-            {error, #{code => invalid_request, reason => Reason}}
+            {error, hayata_llm_error:new(invalid_request,
+                #{reason => Reason})}
     end.
 
 %% @doc Generates a normalized response and forwards validated stream events.
@@ -115,14 +117,17 @@ generate_stream(Config, Request, Consumer)
                         Consumer
                     );
                 false ->
-                    {error, #{code => unsupported_capability,
-                        capability => streaming}}
+                    {error, hayata_llm_error:new(
+                        unsupported_capability,
+                        #{capability => streaming}
+                    )}
             end;
         {error, Reason} ->
-            {error, #{code => invalid_request, reason => Reason}}
+            {error, hayata_llm_error:new(invalid_request,
+                #{reason => Reason})}
     end;
 generate_stream(_Config, _Request, _Consumer) ->
-    {error, #{code => invalid_request}}.
+    {error, hayata_llm_error:new(invalid_request)}.
 
 -spec validate_adapter(module()) -> ok | {error, term()}.
 validate_adapter(Adapter) ->
@@ -193,8 +198,8 @@ safe_adapter_call(Adapter, Function, Arguments) ->
             Result
     catch
         _Class:_Reason ->
-            {error, #{code => provider_error,
-                reason => adapter_call_failed}}
+            {error, hayata_llm_error:new(provider_error,
+                #{reason => adapter_call_failed})}
     end.
 
 -spec validate_response(term()) ->
@@ -218,16 +223,16 @@ validate_response(
                         ok ->
                             {ok, Response};
                         {error, _Reason} ->
-                            {error, #{code => invalid_response}}
+                            {error, hayata_llm_error:new(invalid_response)}
                     end;
-               {error, _Reason} ->
-                   {error, #{code => invalid_response}}
-           end;
+                {error, _Reason} ->
+                    {error, hayata_llm_error:new(invalid_response)}
+            end;
         _ ->
-            {error, #{code => invalid_response}}
+            {error, hayata_llm_error:new(invalid_response)}
     end;
 validate_response(_Response) ->
-    {error, #{code => invalid_response}}.
+    {error, hayata_llm_error:new(invalid_response)}.
 
 -spec valid_finish_reason(atom()) -> boolean().
 valid_finish_reason(FinishReason) ->
@@ -287,27 +292,14 @@ validate_tool_calls_list(_ToolCalls) ->
 
 -spec normalize_error(term()) ->
     {error, hayata_llm_adapter:normalized_error()}.
-normalize_error(#{code := Code} = Error) ->
-    case lists:member(
-        Code,
-        [
-            invalid_request,
-            unsupported_capability,
-            authentication,
-            rate_limited,
-            timeout,
-            cancelled,
-            provider_error,
-            invalid_response
-        ]
-    ) of
+normalize_error(Error) ->
+    case hayata_llm_error:valid(Error) of
         true ->
             {error, Error};
         false ->
-            {error, #{code => provider_error}}
-    end;
-normalize_error(_Reason) ->
-    {error, #{code => provider_error}}.
+            {error, hayata_llm_error:new(provider_error,
+                #{reason => invalid_normalized_error})}
+    end.
 
 -spec run_stream(module(), map(), map(),
     hayata_llm_adapter:consumer()) ->
@@ -342,25 +334,17 @@ run_stream(Adapter, ProviderConfig, Request, Consumer) ->
             undefined ->
                 normalize_stream_result(AdapterResult);
             {adapter_error, event_after_terminal} ->
-                {error, #{
-                    code => invalid_response,
-                    reason => event_after_terminal
-                }};
+                {error, hayata_llm_error:new(invalid_response,
+                    #{reason => event_after_terminal})};
             {adapter_error, inconsistent_generation_id} ->
-                {error, #{
-                    code => invalid_response,
-                    reason => inconsistent_generation_id
-                }};
+                {error, hayata_llm_error:new(invalid_response,
+                    #{reason => inconsistent_generation_id})};
             {adapter_error, invalid_stream_event} ->
-                {error, #{
-                    code => invalid_response,
-                    reason => invalid_stream_event
-                }};
+                {error, hayata_llm_error:new(invalid_response,
+                    #{reason => invalid_stream_event})};
             Reason ->
-                {error, #{
-                    code => cancelled,
-                    reason => {consumer_rejected_event, Reason}
-                }}
+                {error, hayata_llm_error:new(cancelled,
+                    #{reason => {consumer_rejected_event, Reason}})}
         end
     after
         stop_stream_coordinator(Coordinator)
@@ -374,7 +358,7 @@ normalize_stream_result({ok, Response}) ->
 normalize_stream_result({error, Reason}) ->
     normalize_error(Reason);
 normalize_stream_result(_Result) ->
-    {error, #{code => invalid_response}}.
+    {error, hayata_llm_error:new(invalid_response)}.
 
 -spec coordinated_stream_event(
     pid(),
