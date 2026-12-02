@@ -45,16 +45,19 @@ generate_stream(_Request, _Config, Consumer) ->
         ok ->
             {error, #{
                 code => provider_error,
+                retryable => false,
                 reason => simulated_generation_failure
             }};
         {error, Reason} ->
             {error, #{
                 code => cancelled,
+                retryable => false,
                 reason => {consumer_rejected_event, Reason}
             }};
         _Other ->
             {error, #{
                 code => invalid_response,
+                retryable => false,
                 reason => invalid_consumer_result
             }}
     end.

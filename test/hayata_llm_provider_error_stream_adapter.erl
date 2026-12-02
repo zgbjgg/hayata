@@ -25,5 +25,6 @@ generate(Request, Config) ->
 generate_stream(_Request, _Config, _Consumer) ->
     {error, #{
         code => provider_error,
+        retryable => false,
         reason => simulated_provider_failure
     }}.
