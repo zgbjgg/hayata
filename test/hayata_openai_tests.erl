@@ -2575,6 +2575,74 @@ http_tool_history_preserves_empty_tool_output_test() ->
         exit(ServerPid, kill)
     end.
 
+normalize_sse_rate_limit_is_retryable_test() ->
+    State = #{generation_id => <<"gen-1">>},
+    Event = #{
+        event => <<"response.failed">>,
+        data =>
+            <<"{\"response\":{\"error\":"
+              "{\"code\":\"rate_limit_exceeded\"}}}">>
+    },
+
+    ?assertMatch(
+        {ok, [
+            #{
+                type := generation_failed,
+                data := #{
+                    error := #{
+                        code := rate_limited,
+                        retryable := true
+                    }
+                }
+            }
+        ], #{terminal := true}},
+        hayata_openai:normalize_sse_event(Event, State)
+    ).
+
+normalize_sse_server_error_is_retryable_test() ->
+    State = #{generation_id => <<"gen-1">>},
+    Event = #{
+        event => <<"error">>,
+        data => <<"{\"code\":\"server_error\"}">>
+    },
+
+    ?assertMatch(
+        {ok, [
+            #{
+                type := generation_failed,
+                data := #{
+                    error := #{
+                        code := provider_error,
+                        retryable := true
+                    }
+                }
+            }
+        ], #{terminal := true}},
+        hayata_openai:normalize_sse_event(Event, State)
+    ).
+
+normalize_sse_authentication_error_is_not_retryable_test() ->
+    State = #{generation_id => <<"gen-1">>},
+    Event = #{
+        event => <<"error">>,
+        data => <<"{\"code\":\"invalid_api_key\"}">>
+    },
+
+    ?assertMatch(
+        {ok, [
+            #{
+                type := generation_failed,
+                data := #{
+                    error := #{
+                        code := authentication,
+                        retryable := false
+                    }
+                }
+            }
+        ], #{terminal := true}},
+        hayata_openai:normalize_sse_event(Event, State)
+    ).
+
 -spec receive_stream_event_types(
     reference(),
     non_neg_integer(),

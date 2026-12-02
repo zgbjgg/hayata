@@ -1067,16 +1067,17 @@ normalize_sse_event(
         _ ->
             {error, hayata_llm_error:new(invalid_response), State}
     end;
+
 normalize_sse_event(
-    #{event := <<"response.failed">>},
+    #{event := <<"response.failed">>, data := Data},
     State
 ) ->
-    normalize_sse_failure(State);
+    normalize_sse_failure(State, Data);
 normalize_sse_event(
-    #{event := <<"error">>},
+    #{event := <<"error">>, data := Data},
     State
 ) ->
-    normalize_sse_failure(State);
+    normalize_sse_failure(State, Data);
 normalize_sse_event(_Event, State) ->
     {ok, [], State}.
 
@@ -1094,19 +1095,89 @@ decode_sse_data(Data) when is_binary(Data) ->
 decode_sse_data(_Data) ->
     {error, invalid_json_payload}.
 
--spec normalize_sse_failure(map()) ->
+
+-spec normalize_sse_failure(map(), binary()) ->
     {ok, [hayata_llm_adapter:stream_event()], map()} |
     {error, hayata_llm_adapter:normalized_error(), map()}.
-normalize_sse_failure(#{generation_id := GenerationId} = State) ->
-    Error = hayata_llm_error:new(provider_error),
-    Event = stream_event(
-        generation_failed,
-        GenerationId,
-        #{error => Error}
-    ),
-    {ok, [Event], State#{terminal => true, error => Error}};
-normalize_sse_failure(State) ->
+normalize_sse_failure(
+    #{generation_id := GenerationId} = State,
+    Data
+) ->
+    case decode_sse_data(Data) of
+        {ok, Payload} ->
+            Error = normalize_sse_error(Payload),
+            Event = stream_event(
+                generation_failed,
+                GenerationId,
+                #{error => Error}
+            ),
+            {ok, [Event], State#{terminal => true, error => Error}};
+        {error, _Reason} ->
+            {error, hayata_llm_error:new(invalid_response), State}
+    end;
+normalize_sse_failure(State, _Data) ->
     {error, hayata_llm_error:new(invalid_response), State}.
+
+-spec normalize_sse_error(map()) ->
+    hayata_llm_adapter:normalized_error().
+normalize_sse_error(Payload) ->
+    ProviderError = extract_sse_error(Payload),
+    ProviderCode = maps:get(<<"code">>, ProviderError, undefined),
+    normalize_sse_error_code(ProviderCode).
+
+-spec extract_sse_error(map()) -> map().
+extract_sse_error(#{<<"response">> := #{<<"error">> := Error}})
+        when is_map(Error) ->
+    Error;
+extract_sse_error(#{<<"error">> := Error}) when is_map(Error) ->
+    Error;
+extract_sse_error(Payload) ->
+    Payload.
+
+-spec normalize_sse_error_code(term()) ->
+    hayata_llm_adapter:normalized_error().
+normalize_sse_error_code(<<"rate_limit_exceeded">> = Code) ->
+    hayata_llm_error:new(rate_limited, #{
+        retryable => true,
+        provider_code => Code
+    });
+normalize_sse_error_code(<<"server_error">> = Code) ->
+    hayata_llm_error:new(provider_error, #{
+        retryable => true,
+        provider_code => Code
+    });
+normalize_sse_error_code(<<"temporarily_unavailable">> = Code) ->
+    hayata_llm_error:new(provider_error, #{
+        retryable => true,
+        provider_code => Code
+    });
+normalize_sse_error_code(<<"timeout">> = Code) ->
+    hayata_llm_error:new(timeout, #{
+        retryable => true,
+        provider_code => Code
+    });
+normalize_sse_error_code(<<"invalid_api_key">> = Code) ->
+    hayata_llm_error:new(authentication, #{
+        retryable => false,
+        provider_code => Code
+    });
+normalize_sse_error_code(<<"authentication_error">> = Code) ->
+    hayata_llm_error:new(authentication, #{
+        retryable => false,
+        provider_code => Code
+    });
+normalize_sse_error_code(<<"invalid_request_error">> = Code) ->
+    hayata_llm_error:new(invalid_request, #{
+        retryable => false,
+        provider_code => Code
+    });
+normalize_sse_error_code(undefined) ->
+    hayata_llm_error:new(provider_error);
+normalize_sse_error_code(Code) ->
+    hayata_llm_error:new(provider_error, #{
+        retryable => false,
+        provider_code => Code
+    }).
 
 -spec stream_event(atom(), term(), map()) ->
     hayata_llm_adapter:stream_event().
