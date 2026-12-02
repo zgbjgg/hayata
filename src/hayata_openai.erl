@@ -858,7 +858,7 @@ normalize_incomplete(_Details) ->
 -spec normalize_http_error(non_neg_integer(), list(), binary()) ->
     {error, hayata_llm_adapter:normalized_error()}.
 normalize_http_error(Status, Headers, _Body) ->
-    hayata_llm_error:from_http(Status, Headers, undefined).
+    {error, hayata_llm_error:from_http(Status, Headers, undefined)}.
 
 -spec parse_sse_chunk(binary(), map()) ->
     {[map()], map()}.
