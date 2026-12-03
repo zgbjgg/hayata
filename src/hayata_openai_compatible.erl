@@ -123,7 +123,6 @@ prepare_payload(#{model := Model, messages := Messages} = Request)
     end;
 prepare_payload(_) -> {error, invalid_request}.
 
-
 -spec copy_generation_options(map(), map()) -> map().
 copy_generation_options(Request, Payload) ->
     Allowed = [temperature, top_p, n, stop, max_tokens, max_completion_tokens,
@@ -215,6 +214,7 @@ schema_to_json([{K, V} | Rest], Acc) ->
         {ok, Key, Value} -> schema_to_json(Rest, maps:put(Key, Value, Acc));
         Error -> Error
     end.
+
 schema_value(type, V) when is_atom(V) -> {ok, <<"type">>, atom_to_binary(V, utf8)};
 schema_value(type, V) when is_binary(V) -> {ok, <<"type">>, V};
 schema_value(properties, V) when is_map(V) ->
@@ -285,6 +285,7 @@ encode_json(Map) ->
 
 -spec json_keys(map()) -> map().
 json_keys(Map) -> maps:from_list([{name_binary(K), json_value(V)} || {K, V} <- maps:to_list(Map)]).
+
 -spec json_value(term()) -> term().
 json_value(V) when is_map(V) -> json_keys(V);
 json_value(V) when is_list(V) -> [json_value(I) || I <- V];
@@ -317,7 +318,6 @@ request_tuple(Config, Body, Accept) ->
         _ -> Headers2
     end,
     {Url, Headers, "application/json", Body}.
-
 
 -spec maybe_default_header(string(), string(), list(), list()) -> list().
 maybe_default_header(Name, Value, ExistingNames, Existing) ->
@@ -410,20 +410,31 @@ response_map(Content, Calls, Finish, ProviderResponse) ->
 -spec normalize_tool_calls(term(), list()) -> {ok, list()} | {error, term()}.
 normalize_tool_calls(Calls, Acc) when is_list(Calls) -> normalize_tool_calls_list(Calls, Acc);
 normalize_tool_calls(_, _) -> {error, invalid_tool_calls}.
+
 -spec normalize_tool_calls_list(list(), list()) -> {ok, list()} | {error, term()}.
-normalize_tool_calls_list([], Acc) -> {ok, lists:reverse(Acc)};
+normalize_tool_calls_list([], Acc) ->
+    {ok, lists:reverse(Acc)};
 normalize_tool_calls_list([Call | Rest], Acc) when is_map(Call) ->
-    Function = maps:get(<<"function">>, Call, #{}),
     Id = maps:get(<<"id">>, Call, undefined),
-    Name = maps:get(<<"name">>, Function, undefined),
-    Args0 = maps:get(<<"arguments">>, Function, undefined),
-    case decode_arguments(Args0) of
-        {ok, Args} when is_binary(Id), byte_size(Id) > 0,
-                        is_binary(Name), byte_size(Name) > 0 ->
-            normalize_tool_calls_list(Rest, [#{id => Id, name => Name, arguments => Args} | Acc]);
-        _ -> {error, invalid_tool_call}
+    case maps:get(<<"function">>, Call, undefined) of
+        Function when is_map(Function) ->
+            Name = maps:get(<<"name">>, Function, undefined),
+            Args0 = maps:get(<<"arguments">>, Function, undefined),
+            case decode_arguments(Args0) of
+                {ok, Args} when is_binary(Id), byte_size(Id) > 0,
+                                is_binary(Name), byte_size(Name) > 0 ->
+                    normalize_tool_calls_list(
+                        Rest,
+                        [#{id => Id, name => Name, arguments => Args} | Acc]
+                    );
+                _ ->
+                    {error, invalid_tool_call}
+            end;
+        _ ->
+            {error, invalid_tool_call}
     end;
-normalize_tool_calls_list(_, _) -> {error, invalid_tool_call}.
+normalize_tool_calls_list(_, _) ->
+    {error, invalid_tool_call}.
 
 -spec decode_arguments(term()) -> {ok, map()} | {error, term()}.
 decode_arguments(Bin) when is_binary(Bin) ->
@@ -568,6 +579,7 @@ parse_sse_lines([Line0 | Rest], State, Acc) ->
 trim_cr(B) when byte_size(B) > 0 ->
     case binary:last(B) of $\r -> binary:part(B, 0, byte_size(B)-1); _ -> B end;
 trim_cr(B) -> B.
+
 -spec strip_one_space(binary()) -> binary().
 strip_one_space(<<" ", Rest/binary>>) -> Rest;
 strip_one_space(B) -> B.
@@ -798,10 +810,12 @@ emit_completed_tool_calls([Call | Rest], Consumer, GenerationId, State) ->
         {ok, NextState} -> emit_completed_tool_calls(Rest, Consumer, GenerationId, NextState);
         Error -> Error
     end.
+
 -spec finalize_tool_calls(map(), list()) -> {ok, list()} | {error, map()}.
 finalize_tool_calls(ToolMap, _Acc) when map_size(ToolMap) =:= 0 -> {ok, []};
 finalize_tool_calls(ToolMap, _Acc) ->
     finalize_tool_calls_sorted(lists:keysort(1, maps:to_list(ToolMap)), []).
+
 -spec finalize_tool_calls_sorted(list(), list()) -> {ok, list()} | {error, map()}.
 finalize_tool_calls_sorted([], Acc) -> {ok, lists:reverse(Acc)};
 finalize_tool_calls_sorted([{_Index, #{id := Id, name := Name, arguments := Args}} | Rest], Acc)
@@ -812,6 +826,7 @@ finalize_tool_calls_sorted([{_Index, #{id := Id, name := Name, arguments := Args
         _ -> {error, hayata_llm_error:new(invalid_response)}
     end;
 finalize_tool_calls_sorted(_, _) -> {error, hayata_llm_error:new(invalid_response)}.
+
 -spec stream_content(map()) -> list().
 stream_content(State) ->
     Text = iolist_to_binary(lists:reverse(maps:get(content, State))),
@@ -820,5 +835,3 @@ stream_content(State) ->
 -spec finalize_stream(map()) -> {ok, hayata_llm_adapter:response()} | {error, hayata_llm_adapter:normalized_error()}.
 finalize_stream(#{terminal := true, response := Response}) -> {ok, Response};
 finalize_stream(_) -> {error, hayata_llm_error:new(invalid_response)}.
-
-

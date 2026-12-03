@@ -275,6 +275,47 @@ http_stream_request_emits_events_and_returns_final_response_test() ->
         exit(ServerPid, kill)
     end.
 
+rejects_missing_tool_function_test() ->
+    Provider = #{
+        <<"choices">> => [
+            #{
+                <<"finish_reason">> => <<"tool_calls">>,
+                <<"message">> => #{
+                    <<"content">> => null,
+                    <<"tool_calls">> => [
+                        #{<<"id">> => <<"call-1">>}
+                    ]
+                }
+            }
+        ]
+    },
+    ?assertMatch(
+        {error, #{code := invalid_response}},
+        hayata_openai_compatible:normalize_response(Provider)
+    ).
+
+rejects_malformed_tool_function_test() ->
+    Provider = #{
+        <<"choices">> => [
+            #{
+                <<"finish_reason">> => <<"tool_calls">>,
+                <<"message">> => #{
+                    <<"content">> => null,
+                    <<"tool_calls">> => [
+                        #{
+                            <<"id">> => <<"call-1">>,
+                            <<"function">> => <<"not-a-map">>
+                        }
+                    ]
+                }
+            }
+        ]
+    },
+    ?assertMatch(
+        {error, #{code := invalid_response}},
+        hayata_openai_compatible:normalize_response(Provider)
+    ).
+
 -spec collect_stream_events(list()) -> list().
 collect_stream_events(Acc) ->
     receive
