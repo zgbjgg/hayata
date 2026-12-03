@@ -141,14 +141,40 @@ initialize_backend_from_config() ->
 start_backend(Backend, Options) ->
     case code:ensure_loaded(Backend) of
         {module, Backend} ->
-            case erlang:function_exported(Backend, init, 1) of
-                true ->
+            case validate_backend(Backend) of
+                ok ->
                     initialize_backend_module(Backend, Options);
-                false ->
-                    {error, {invalid_backend, Backend}}
+                {error, _Reason} = Error ->
+                    Error
             end;
         {error, Reason} ->
             {error, {backend_not_available, Backend, Reason}}
+    end.
+
+-spec validate_backend(module()) -> ok | {error, term()}.
+validate_backend(Backend) ->
+    RequiredCallbacks = [
+        {init, 1},
+        {terminate, 0},
+        {create_invocation, 2},
+        {get_invocation, 2},
+        {save_invocation, 1},
+        {get_active_invocation, 1},
+        {get_task, 1},
+        {claim_task, 2},
+        {save_task_result, 2}
+    ],
+    MissingCallbacks = lists:filter(
+        fun({Function, Arity}) ->
+            not erlang:function_exported(Backend, Function, Arity)
+        end,
+        RequiredCallbacks
+    ),
+    case MissingCallbacks of
+        [] ->
+            ok;
+        _ ->
+            {error, {invalid_backend, Backend, {missing_callbacks, MissingCallbacks}}}
     end.
 
 -spec initialize_backend_module(module(), map()) ->
