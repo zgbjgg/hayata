@@ -64,7 +64,7 @@ defmodule Hayata.MixProject do
         "rebar.lock",
         "README.md",
         "LICENSE.md",
-        "README_ELIXIR.md",
+        "README_ELIXIR.md"
       ]
     ]
   end
