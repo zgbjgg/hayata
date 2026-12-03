@@ -100,6 +100,64 @@ defmodule Hayata.AgentTest do
     end
   end
 
+  describe "stream/3" do
+    test "emits the terminal completion event" do
+      config = agent_config()
+      {_supervisor_pid, agent_sup_pid} = start_agent_supervisor(config)
+
+      events =
+        agent_sup_pid
+        |> Hayata.Agent.stream(%{})
+        |> Enum.to_list()
+
+      assert Enum.map(events, & &1.type) == [
+               :invocation_started,
+               :node_started,
+               :node_completed,
+               :invocation_completed
+             ]
+
+      terminal_event = List.last(events)
+
+      assert terminal_event.type == :invocation_completed
+      assert is_integer(terminal_event.sequence)
+      assert is_map(terminal_event.data)
+      assert Map.has_key?(terminal_event.data, :result)
+    end
+
+    test "raises when the stream is inactive for longer than timeout" do
+      config =
+        agent_config()
+        |> Map.put(:nodes, %{
+          greeting: fn _state ->
+            Process.sleep(500)
+            %{answer: "too late"}
+          end
+        })
+
+      {_supervisor_pid, agent_sup_pid} = start_agent_supervisor(config)
+
+      assert_raise Hayata.Agent.StreamError, fn ->
+        agent_sup_pid
+        |> Hayata.Agent.stream(%{}, timeout: 50)
+        |> Enum.to_list()
+      end
+    end
+
+    test "allows early termination without leaving messages in caller mailbox" do
+      config = agent_config()
+      {_supervisor_pid, agent_sup_pid} = start_agent_supervisor(config)
+
+      assert [%{type: :invocation_started}] =
+               agent_sup_pid
+               |> Hayata.Agent.stream(%{})
+               |> Enum.take(1)
+
+      refute_receive {:hayata_agent_event, _, _}, 50
+      refute_receive {:hayata_agent_result, _, _}, 50
+    end
+  end
+
   defp agent_config do
     %{
       id: {:agent_test, make_ref()},
