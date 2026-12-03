@@ -1188,15 +1188,16 @@ stream_event(Type, GenerationId, Data) ->
         data => Data
     }.
 
+-spec ssl_options() -> list().
+-if(?OTP_VERSION >= 25).
 ssl_options() ->
-    case ?OTP_VERSION >= 25 of
-        true ->
-            [
-                {ssl, [
-                    {verify, verify_peer},
-                    {cacerts, public_key:cacerts_get()}
-                ]}
-            ];
-        false ->
-            []
-    end.
+    [
+        {ssl, [
+            {verify, verify_peer},
+            {cacerts, public_key:cacerts_get()}
+        ]}
+    ].
+-else.
+ssl_options() ->
+    [].
+-endif.
