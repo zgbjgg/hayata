@@ -150,4 +150,34 @@ defmodule Hayata.Agent do
         {:error, reason}
     end
   end
+
+  @doc """
+  Returns a lazy stream of events emitted by an agent invocation.
+
+  The invocation starts when the stream is enumerated.
+
+  Options:
+
+    * `:timeout` - maximum inactivity time in milliseconds between
+      consecutive events. Defaults to 30_000. Use `:infinity`
+      to disable the timeout.
+
+  The stream emits the same event maps delivered by the manual
+  subscriber API. Terminal events are included in the stream.
+
+  Raises `Hayata.Agent.StreamError` when the invocation fails,
+  the receiver process terminates unexpectedly, or the inactivity
+  timeout is reached.
+  """
+  @spec stream(pid(), term(), keyword()) :: Enumerable.t()
+  def stream(agent_sup_pid, input, options \\ [])
+      when is_pid(agent_sup_pid) and is_list(options) do
+    case Keyword.keyword?(options) do
+      true ->
+        Hayata.Agent.Stream.new(agent_sup_pid, input, options)
+
+      false ->
+        raise ArgumentError, "expected options to be a keyword list"
+    end
+  end
 end
