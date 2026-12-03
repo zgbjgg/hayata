@@ -274,42 +274,28 @@ defmodule HayataWeatherAgentStream do
     query = "Do I need an umbrella if I am in Buenos Aires today?"
     IO.puts("\n[USER] #{query}")
 
-    case Hayata.Agent.run(
-           supervisor_pid,
-           query,
-           %{subscriber: self(), stream: true}
-         ) do
-      {:ok, invocation_id} ->
-        await_result(invocation_id, System.monotonic_time(:millisecond) + 120_000)
+    try do
+      result =
+        supervisor_pid
+        |> Hayata.Agent.stream(query, timeout: 60_000)
+        |> Enum.reduce(nil, fn event, result ->
+          handle_agent_event(event)
 
-      {:error, reason} ->
-        {:error, {:invocation_start_failed, reason}}
-    end
-  end
+          case event do
+            %{type: :invocation_completed, data: %{result: final_result}} ->
+              final_result
 
-  defp await_result(invocation_id, deadline) do
-    remaining = deadline - System.monotonic_time(:millisecond)
+            _event ->
+              result
+          end
+        end)
 
-    case remaining <= 0 do
-      true ->
-        {:error, :invocation_timeout}
-
-      false ->
-        receive do
-          {:hayata_agent_event, ^invocation_id, event} ->
-            handle_agent_event(event)
-            await_result(invocation_id, deadline)
-
-          {:hayata_agent_result, ^invocation_id, {:ok, result}} ->
-            IO.puts("\n[FINAL] Streaming completed successfully.")
-            {:ok, result}
-
-          {:hayata_agent_result, ^invocation_id, {:error, reason}} ->
-            {:error, reason}
-        after
-          remaining ->
-            {:error, :invocation_timeout}
-        end
+      IO.inspect(result, label: "\n[FINAL] Streaming completed successfully")
+      {:ok, result}
+    rescue
+      error in Hayata.Agent.StreamError ->
+        IO.inspect(error.reason, label: "[STREAM ERROR]")
+        {:error, error.reason}
     end
   end
 
@@ -323,7 +309,27 @@ defmodule HayataWeatherAgentStream do
   end
 
   defp handle_agent_event(%{type: :llm_generation_failed, data: data}) do
-    IO.inspect(data, label: "[STREAM ERROR]")
+    IO.inspect(data, label: "[LLM GENERATION FAILED]")
+  end
+
+  defp handle_agent_event(%{type: :invocation_started} = event) do
+    IO.puts("\n[INVOCATION] Started: #{event.sequence}")
+  end
+
+  defp handle_agent_event(%{type: :invocation_completed}) do
+    IO.puts("\n[INVOCATION] Completed")
+  end
+
+  defp handle_agent_event(%{type: :invocation_failed, data: data}) do
+    IO.inspect(data, label: "[INVOCATION] Failed")
+  end
+
+  defp handle_agent_event(%{type: :node_started, data: data}) do
+    IO.inspect(data, label: "[NODE] Started")
+  end
+
+  defp handle_agent_event(%{type: :node_completed, data: data}) do
+    IO.inspect(data, label: "[NODE] Completed")
   end
 
   defp handle_agent_event(_event) do

@@ -1,3 +1,4 @@
+
 defmodule HayataStreamExample.Agent do
   use Hayata.Agent
 
@@ -50,43 +51,35 @@ defmodule HayataStreamExample do
 
   defp run_agent(supervisor_pid) do
     try do
-      case Hayata.Agent.run(
-             supervisor_pid,
-             %{input: "Start streaming"},
-             %{subscriber: self(), stream: true}
-           ) do
-        {:ok, invocation_id} ->
-          IO.inspect(invocation_id, label: "Invocation started")
-          await_result(invocation_id)
+      supervisor_pid
+      |> Hayata.Agent.stream(%{input: "Start streaming"})
+      |> Enum.each(&print_event/1)
 
-        {:error, reason} ->
-          {:error, reason}
-      end
+      :ok
+    rescue
+      error in Hayata.Agent.StreamError ->
+        IO.inspect(error.reason, label: "Stream failed")
+        {:error, error.reason}
     after
       Hayata.Agent.stop(supervisor_pid)
     end
   end
 
-  defp await_result(invocation_id) do
-    receive do
-      {:hayata_agent_event, ^invocation_id, event} ->
-        print_event(event)
-        await_result(invocation_id)
+  defp print_event(%{type: :invocation_completed, data: data} = event) do
+    print_event_details(event)
+    IO.inspect(Map.get(data, :result), label: "Final result")
+  end
 
-      {:hayata_agent_result, ^invocation_id, {:ok, result}} ->
-        IO.inspect(result, label: "Final result")
-        {:ok, result}
-
-      {:hayata_agent_result, ^invocation_id, {:error, reason}} ->
-        IO.inspect(reason, label: "Invocation failed")
-        {:error, reason}
-    after
-      50_000 ->
-        {:error, :notification_timeout}
-    end
+  defp print_event(%{type: :invocation_failed} = event) do
+    print_event_details(event)
+    IO.puts("Invocation failed.")
   end
 
   defp print_event(event) do
+    print_event_details(event)
+  end
+
+  defp print_event_details(event) do
     IO.puts("[#{event.sequence}] #{event.type}: #{inspect(event.data)}")
   end
 end
