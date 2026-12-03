@@ -228,9 +228,7 @@ defmodule Hayata.Agent.DSL do
 
   defp parse_node_ids(names) do
     raise ArgumentError,
-          "parallel node identifiers must be a list of string literals, got: #{
-            Macro.to_string(names)
-          }"
+          "parallel node identifiers must be a list of string literals, got: #{Macro.to_string(names)}"
   end
 
   defp build_node_function([{:->, _metadata, _clauses} = clause]) do
@@ -283,8 +281,7 @@ defmodule Hayata.Agent.DSL do
        when length(expressions) > 1 do
     {preceding, [last]} = Enum.split(expressions, -1)
 
-    {:__block__, metadata,
-     preceding ++ [parse_decision_result(last)]}
+    {:__block__, metadata, preceding ++ [parse_decision_result(last)]}
   end
 
   defp parse_decision_result({:parallel, _metadata, [names, options]})
