@@ -1,6 +1,6 @@
 {application, hayata, [
     {description, "An Erlang/OTP framework for building AI agents."},
-    {vsn, "2.2.1"},
+    {vsn, "2.2.2"},
     {registered, [
         hayata_sup
     ]},
