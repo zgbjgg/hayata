@@ -214,6 +214,48 @@ Each event is a map containing `type`, `sequence` (monotonically increasing with
 
 Streaming requires `subscriber` and is disabled by default. Stream events do not replace the terminal `hayata_agent_result` notification; both are delivered. Events from parallel nodes may interleave, so use `node_id` and `execution_id` in event data to associate them with an execution.
 
+### Enumerable streaming API
+
+Hayata also provides `Hayata.Agent.stream/3`, which exposes
+agent events as a lazy Elixir stream.
+
+```elixir
+agent_sup_pid
+|> Hayata.Agent.stream(%{input: "Hello"}, timeout: 30_000)
+|> Enum.each(fn event ->
+  IO.inspect(event)
+end)
+```
+
+The invocation starts when the stream is enumerated.
+
+The stream yields the same event maps produced by the Erlang runtime,
+including the terminal `:invocation_completed` or `:invocation_failed`
+event.
+
+The `:timeout` option controls the maximum inactivity period between
+events. It defaults to 30 seconds and is reset whenever an event
+arrives. Use `timeout: :infinity` to disable it.
+
+```elixir
+events =
+  agent_sup_pid
+  |> Hayata.Agent.stream(%{input: "Hello"}, timeout: 10_000)
+  |> Enum.to_list()
+```
+
+The stream uses an isolated receiver process for each enumeration.
+This keeps the consumer mailbox clean when enumeration is halted
+early, for example with `Enum.take/2`.
+
+`Hayata.Agent.StreamError` is raised when the invocation fails,
+the receiver terminates unexpectedly, or the inactivity timeout
+expires.
+
+The manual subscriber API (`run/3` with `subscriber` and `stream`)
+remains available and unchanged.
+```
+
 ## Node capabilities
 
 The Erlang runtime injects capabilities into a node's context when the relevant agent configuration or invocation option is enabled. A node uses a capability by accessing the function in `context` and calling it with the arguments defined by its Erlang contract.
