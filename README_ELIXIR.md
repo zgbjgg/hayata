@@ -254,7 +254,6 @@ expires.
 
 The manual subscriber API (`run/3` with `subscriber` and `stream`)
 remains available and unchanged.
-```
 
 ## Node capabilities
 
