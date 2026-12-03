@@ -627,28 +627,31 @@ apply_chat_choices(Event, Consumer, State) ->
             Id = maps:get(<<"id">>, Event, maps:get(id, State)),
             {ok, State#{id => Id}};
         [Choice | _] when is_map(Choice) ->
-            Delta = maps:get(<<"delta">>, Choice, #{}),
-            Id0 = maps:get(<<"id">>, Event, maps:get(id, State)),
-            State0 = State#{id => Id0},
-            case stream_generation_id(State0, Id0) of
-                {ok, State1} ->
-                    case emit_started(Consumer, State1) of
-                        {ok, State2} ->
-                            case apply_delta(Delta, Consumer, State2) of
-                                {ok, State3} ->
-                                    case maps:get(<<"finish_reason">>, Choice, null) of
-                                        null -> {ok, State3};
-                                        Finish0 ->
-                                            case finish_reason(Finish0) of
-                                                {ok, Finish} -> {ok, State3#{finish_reason => Finish}};
-                                                error -> {error, hayata_llm_error:new(invalid_response)}
-                                            end
+            case maps:get(<<"delta">>, Choice, #{}) of
+                Delta when is_map(Delta) ->
+                    Id0 = maps:get(<<"id">>, Event, maps:get(id, State)),
+                    State0 = State#{id => Id0},
+                    case stream_generation_id(State0, Id0) of
+                        {ok, State1} ->
+                            case emit_started(Consumer, State1) of
+                                {ok, State2} ->
+                                    case apply_delta(Delta, Consumer, State2) of
+                                        {ok, State3} ->
+                                            case maps:get(<<"finish_reason">>, Choice, null) of
+                                                null -> {ok, State3};
+                                                Finish0 ->
+                                                    case finish_reason(Finish0) of
+                                                        {ok, Finish} -> {ok, State3#{finish_reason => Finish}};
+                                                        error -> {error, hayata_llm_error:new(invalid_response)}
+                                                    end
+                                            end;
+                                        Error -> Error
                                     end;
                                 Error -> Error
                             end;
                         Error -> Error
                     end;
-                Error -> Error
+                _ -> {error, hayata_llm_error:new(invalid_response)}
             end;
         _ -> {error, hayata_llm_error:new(invalid_response)}
     end.
@@ -673,19 +676,32 @@ emit_started(Consumer, State) ->
     emit_event(Consumer, message_started, GenerationId, #{}, State#{started => true}).
 
 -spec apply_delta(map(), fun(), map()) -> {ok, map()} | {error, map()}.
-apply_delta(Delta, Consumer, State) ->
-    case maps:get(<<"content">>, Delta, undefined) of
+apply_delta(Delta, Consumer, State) when is_map(Delta) ->
+    ToolCalls = maps:get(<<"tool_calls">>, Delta, []),
+    case is_list(ToolCalls) of
+        false -> {error, hayata_llm_error:new(invalid_response)};
+        true -> apply_delta_content(maps:get(<<"content">>, Delta, undefined), ToolCalls, Consumer, State)
+    end;
+apply_delta(_Delta, _Consumer, _State) ->
+    {error, hayata_llm_error:new(invalid_response)}.
+
+-spec apply_delta_content(term(), list(), fun(), map()) -> {ok, map()} | {error, map()}.
+apply_delta_content(Content, ToolCalls, Consumer, State) ->
+    case Content of
         Text when is_binary(Text), byte_size(Text) > 0 ->
             case emit_event(Consumer, content_delta, maps:get(generation_id, State), #{text => Text}, State) of
                 {ok, S1} ->
-                    case apply_delta_tool_calls(maps:get(<<"tool_calls">>, Delta, []), Consumer,
+                    case apply_delta_tool_calls(ToolCalls, Consumer,
                                                 S1#{content => [Text | maps:get(content, S1)]}) of
                         {ok, S2} -> {ok, S2};
                         Error -> Error
                     end;
                 Error -> Error
             end;
-        _ -> apply_delta_tool_calls(maps:get(<<"tool_calls">>, Delta, []), Consumer, State)
+        undefined -> apply_delta_tool_calls(ToolCalls, Consumer, State);
+        null -> apply_delta_tool_calls(ToolCalls, Consumer, State);
+        <<>> -> apply_delta_tool_calls(ToolCalls, Consumer, State);
+        _ -> {error, hayata_llm_error:new(invalid_response)}
     end.
 
 -spec apply_delta_tool_calls(list(), fun(), map()) -> {ok, map()} | {error, map()}.
@@ -701,7 +717,14 @@ apply_delta_tool_calls(_, _, _) -> {error, hayata_llm_error:new(invalid_response
 -spec apply_delta_tool_call(map(), list(), non_neg_integer(), fun(), map()) -> {ok, map()} | {error, map()}.
 apply_delta_tool_call(Call, Rest, Index, Consumer, State) ->
     Existing = maps:get(Index, maps:get(tool_calls, State), #{id => <<>>, name => <<>>, arguments => <<>>}),
-    Function = maps:get(<<"function">>, Call, #{}),
+    case maps:get(<<"function">>, Call, #{}) of
+        Function when is_map(Function) ->
+            apply_delta_tool_call_function(Call, Rest, Index, Function, Existing, Consumer, State);
+        _ -> {error, hayata_llm_error:new(invalid_response)}
+    end.
+
+-spec apply_delta_tool_call_function(map(), list(), non_neg_integer(), map(), map(), fun(), map()) -> {ok, map()} | {error, map()}.
+apply_delta_tool_call_function(Call, Rest, Index, Function, Existing, Consumer, State) ->
     Id = case maps:get(<<"id">>, Call, undefined) of
         undefined -> maps:get(id, Existing);
         V when is_binary(V) -> V;

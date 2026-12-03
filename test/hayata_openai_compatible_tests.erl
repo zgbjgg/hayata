@@ -209,6 +209,112 @@ http_custom_headers_and_custom_path_test() ->
         end
     after exit(ServerPid, kill) end.
 
+
+malformed_stream_delta_is_rejected_test() ->
+    Event = #{<<"id">> => <<"bad-delta">>, <<"choices">> => [#{
+        <<"delta">> => <<"not-a-map">>, <<"finish_reason">> => null
+    }]},
+    ?assertMatch({error, #{code := invalid_response}},
+        hayata_openai_compatible:apply_chat_chunk(Event, fun(_) -> ok end,
+            hayata_openai_compatible:new_stream_state())).
+
+malformed_stream_tool_function_is_rejected_test() ->
+    Event = #{<<"id">> => <<"bad-tool">>, <<"choices">> => [#{
+        <<"delta">> => #{<<"tool_calls">> => [#{
+            <<"index">> => 0, <<"function">> => <<"not-a-map">>
+        }]}, <<"finish_reason">> => null
+    }]},
+    ?assertMatch({error, #{code := invalid_response}},
+        hayata_openai_compatible:apply_chat_chunk(Event, fun(_) -> ok end,
+            hayata_openai_compatible:new_stream_state())).
+
+malformed_stream_content_is_rejected_test() ->
+    Event = #{<<"id">> => <<"bad-content">>, <<"choices">> => [#{
+        <<"delta">> => #{<<"content">> => 42}, <<"finish_reason">> => null
+    }]},
+    ?assertMatch({error, #{code := invalid_response}},
+        hayata_openai_compatible:apply_chat_chunk(Event, fun(_) -> ok end,
+            hayata_openai_compatible:new_stream_state())).
+
+malformed_stream_tool_calls_collection_is_rejected_test() ->
+    Event = #{<<"id">> => <<"bad-tools">>, <<"choices">> => [#{
+        <<"delta">> => #{<<"tool_calls">> => #{<<"unexpected">> => true}},
+        <<"finish_reason">> => null
+    }]},
+    ?assertMatch({error, #{code := invalid_response}},
+        hayata_openai_compatible:apply_chat_chunk(Event, fun(_) -> ok end,
+            hayata_openai_compatible:new_stream_state())).
+
+http_stream_request_emits_events_and_returns_final_response_test() ->
+    {ok, _} = application:ensure_all_started(inets),
+    {Port, ServerPid, TestRef} = start_stream_http_server(),
+    Config = #{base_url => list_to_binary("http://127.0.0.1:" ++ integer_to_list(Port) ++ "/v1"),
+               timeout => 5000, connect_timeout => 5000},
+    Request = #{model => <<"local-model">>, messages => [#{role => user,
+        content => [#{type => text, text => <<"Hi">>}]}]},
+    Parent = self(),
+    Consumer = fun(Event) -> Parent ! {stream_event, Event}, ok end,
+    try
+        Result = hayata_openai_compatible:generate_stream(Request, Config, Consumer),
+        ?assertMatch({ok, #{finish_reason := stop}}, Result),
+        ?assertEqual(<<"Hello">>, response_text(element(2, Result))),
+        receive
+            {http_request, TestRef, RequestLine, _Headers, Body} ->
+                ?assertMatch(<<"POST /v1/chat/completions HTTP/1.1">>, RequestLine),
+                Payload = json:decode(Body),
+                ?assertEqual(true, maps:get(<<"stream">>, Payload))
+        after 5000 -> error(http_stream_request_not_received)
+        end,
+        Events = collect_stream_events([]),
+        ?assert(lists:any(fun(E) -> maps:get(type, E) =:= content_delta end, Events)),
+        ?assert(lists:any(fun(E) -> maps:get(type, E) =:= generation_completed end, Events)),
+        [First | _] = Events,
+        GenerationId = maps:get(generation_id, First),
+        ?assert(lists:all(fun(E) -> maps:get(generation_id, E) =:= GenerationId end, Events))
+    after
+        exit(ServerPid, kill)
+    end.
+
+-spec collect_stream_events(list()) -> list().
+collect_stream_events(Acc) ->
+    receive
+        {stream_event, Event} -> collect_stream_events([Event | Acc])
+    after 0 -> lists:reverse(Acc)
+    end.
+
+-spec start_stream_http_server() -> {inet:port_number(), pid(), reference()}.
+start_stream_http_server() ->
+    {ok, ListenSocket} = gen_tcp:listen(0, [binary, {packet, raw}, {active, false}, {reuseaddr, true}]),
+    {ok, {_Address, Port}} = inet:sockname(ListenSocket),
+    Parent = self(),
+    TestRef = make_ref(),
+    ServerPid = spawn(fun() ->
+        {ok, Socket} = gen_tcp:accept(ListenSocket, 5000),
+        {HeaderBlock, InitialBody} = receive_headers(Socket, <<>>),
+        [RequestLine | HeaderLines] = binary:split(HeaderBlock, <<"\r\n">>, [global]),
+        Headers = iolist_to_binary(lists:join(<<"\r\n">>, HeaderLines)),
+        Length = request_length(HeaderLines),
+        Body = receive_body(Socket, InitialBody, Length),
+        Parent ! {http_request, TestRef, RequestLine, Headers, Body},
+        Sse = <<
+            "data: {\"id\":\"chatcmpl-local\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-local\",\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        >>,
+        Header = <<"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ",
+            (integer_to_binary(byte_size(Sse)))/binary,
+            "\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n">>,
+        ok = gen_tcp:send(Socket, Header),
+        Split = byte_size(Sse) div 2,
+        <<First:Split/binary, Second/binary>> = Sse,
+        ok = gen_tcp:send(Socket, First),
+        timer:sleep(20),
+        ok = gen_tcp:send(Socket, Second),
+        gen_tcp:close(Socket),
+        gen_tcp:close(ListenSocket)
+    end),
+    {Port, ServerPid, TestRef}.
+
 -spec start_http_server(binary()) -> {inet:port_number(), pid(), reference()}.
 start_http_server(ResponseBody) ->
     {ok, ListenSocket} = gen_tcp:listen(0, [binary, {packet, raw}, {active, false}, {reuseaddr, true}]),
