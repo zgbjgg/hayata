@@ -174,6 +174,7 @@ For a standalone agent:
 | `recover(agent_supervisor_pid)` | Attempts recovery of an invocation that requires recovery. |
 | `stop(agent_supervisor_pid)` | Stops the agent and its complete supervision tree. |
 | `stream(agent_supervisor_pid, input, options \\ [])` | Starts invocation and returns a lazy Elixir stream of invocation events. |
+
 Start an invocation and subscribe to its terminal result:
 
 ```elixir
