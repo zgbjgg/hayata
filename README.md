@@ -1005,6 +1005,7 @@ The `hayata_tool_loop` coordinates model calls and tool execution independently 
 ### Available adapters
 
 - **OpenAI** — [OpenAI Responses API adapter documentation](docs/llm/openai.md). Supports normalized text generation, tool calling, and streaming.
+- **OpenAI-compatible** — Adapter for OpenAI Chat Completions-compatible providers, including [Ollama](https://ollama.com/), [Groq](https://groq.com/), [vLLM](https://vllm.ai/), and others. Supports text generation, tool calling, and streaming. See the [documentation](docs/llm/openai-compatible.md).
 
 ### Implementing another provider
 

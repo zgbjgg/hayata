@@ -1,4 +1,5 @@
 
+
 -module(hayata_llm_event_after_failure_adapter).
 
 -behaviour(hayata_llm_adapter).
@@ -49,7 +50,10 @@ generate_stream(_Request, _Config, Consumer) ->
     {ok, hayata_llm_adapter:response()} |
     {error, hayata_llm_adapter:normalized_error()}.
 emit_events([], _Consumer) ->
-    hayata_llm_adapter_mock:generate(#{model => <<"mock">>, messages => []}, #{});
+    hayata_llm_adapter_mock:generate(
+        #{model => <<"mock">>, messages => []},
+        #{}
+    );
 emit_events([Event | Rest], Consumer) ->
     case Consumer(Event) of
         ok ->
@@ -57,11 +61,13 @@ emit_events([Event | Rest], Consumer) ->
         {error, Reason} ->
             {error, #{
                 code => invalid_response,
+                retryable => false,
                 reason => Reason
             }};
         _ ->
             {error, #{
                 code => invalid_response,
+                retryable => false,
                 reason => invalid_consumer_result
             }}
     end.

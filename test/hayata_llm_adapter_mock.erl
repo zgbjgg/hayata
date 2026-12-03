@@ -40,10 +40,16 @@ generate(Request, Config) when is_map(Request) ->
             ResponseMode = maps:get(response_mode, Config, text),
             {ok, response(ResponseMode, Messages)};
         _ ->
-            {error, #{code => invalid_request}}
+            {error, #{
+                code => invalid_request,
+                retryable => false
+            }}
     end;
 generate(_Request, _Config) ->
-    {error, #{code => invalid_request}}.
+    {error, #{
+        code => invalid_request,
+        retryable => false
+    }}.
 
 %% @doc Emits deterministic stream events and returns the final response.
 -spec generate_stream(map(), map(), hayata_llm_adapter:consumer()) ->
@@ -58,7 +64,10 @@ generate_stream(Request, Config, Consumer)
             {error, Reason}
     end;
 generate_stream(_Request, _Config, _Consumer) ->
-    {error, #{code => invalid_request}}.
+    {error, #{
+        code => invalid_request,
+        retryable => false
+    }}.
 
 -spec response(atom(), [map()]) -> hayata_llm_adapter:response().
 response(tool_loop, [_UserMessage]) ->
@@ -236,11 +245,13 @@ emit_events([Event | Rest], Consumer, Response) ->
         {error, Reason} ->
             {error, #{
                 code => cancelled,
+                retryable => false,
                 reason => {consumer_rejected_event, Reason}
             }};
         _ ->
             {error, #{
                 code => invalid_response,
+                retryable => false,
                 reason => invalid_consumer_result
             }}
     end.

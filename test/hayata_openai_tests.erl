@@ -11,13 +11,13 @@ openai_streaming_capability_test() ->
 
 missing_api_key_test() ->
     ?assertEqual(
-        {error, #{code => authentication}},
+        {error, #{code => authentication, retryable => false}},
         hayata_openai:generate(valid_request(), #{})
     ).
 
 empty_api_key_test() ->
     ?assertEqual(
-        {error, #{code => authentication}},
+        {error, #{code => authentication, retryable => false}},
         hayata_openai:generate(
             valid_request(),
             #{api_key => <<>>}
@@ -26,7 +26,7 @@ empty_api_key_test() ->
 
 missing_messages_test() ->
     ?assertEqual(
-        {error, #{code => invalid_request}},
+        {error, #{code => invalid_request, retryable => false}},
         hayata_openai:generate(
             #{model => <<"test-model">>},
             #{api_key => <<"test-key">>}
@@ -47,7 +47,7 @@ unsupported_role_test() ->
     },
 
     ?assertEqual(
-        {error, #{code => invalid_request}},
+        {error, #{code => invalid_request, retryable => false}},
         hayata_openai:generate(
             Request,
             #{api_key => <<"test-key">>}
@@ -68,7 +68,7 @@ unsupported_content_test() ->
     },
 
     ?assertEqual(
-        {error, #{code => invalid_request}},
+        {error, #{code => invalid_request, retryable => false}},
         hayata_openai:generate(
             Request,
             #{api_key => <<"test-key">>}
@@ -171,7 +171,8 @@ http_rate_limit_is_normalized_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => rate_limited}},
+            {error, #{code => rate_limited, retryable => true,
+                http_status => 429}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -191,7 +192,7 @@ http_incomplete_response_is_normalized_test() ->
     try
         ?assertEqual(
             {error, #{
-                code => provider_error,
+                code => provider_error, retryable => false,
                 reason => max_output_tokens
             }},
             hayata_openai:generate(valid_request(), Config)
@@ -208,7 +209,7 @@ http_invalid_json_is_normalized_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -217,7 +218,7 @@ http_invalid_json_is_normalized_test() ->
 
 invalid_base_url_test() ->
     ?assertEqual(
-        {error, #{code => invalid_request}},
+        {error, #{code => invalid_request, retryable => false}},
         hayata_openai:generate(
             valid_request(),
             #{
@@ -229,7 +230,7 @@ invalid_base_url_test() ->
 
 invalid_timeout_test() ->
     ?assertEqual(
-        {error, #{code => invalid_request}},
+        {error, #{code => invalid_request, retryable => false}},
         hayata_openai:generate(
             valid_request(),
             #{
@@ -251,7 +252,8 @@ http_authentication_error_is_normalized_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => authentication}},
+            {error, #{code => authentication, retryable => false,
+                http_status => 401}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -269,7 +271,7 @@ http_completed_response_without_text_is_invalid_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -289,7 +291,7 @@ http_completed_response_with_unsupported_output_is_invalid_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -308,7 +310,8 @@ http_invalid_request_is_normalized_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => invalid_request}},
+            {error, #{code => invalid_request, retryable => false,
+                http_status => 400}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -327,7 +330,8 @@ http_provider_error_is_normalized_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => provider_error}},
+            {error, #{code => provider_error, retryable => true,
+                http_status => 500}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -346,7 +350,8 @@ http_forbidden_is_normalized_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => authentication}},
+            {error, #{code => authentication, retryable => false,
+                http_status => 403}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -365,7 +370,8 @@ http_gateway_timeout_is_normalized_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => timeout}},
+            {error, #{code => timeout, retryable => true,
+                http_status => 504}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -522,7 +528,7 @@ normalize_sse_failed_test() ->
     ?assertEqual(generation_failed, maps:get(type, Normalized)),
     ?assertEqual(true, maps:get(terminal, NextState)),
     ?assertEqual(
-        #{code => provider_error},
+        #{code => provider_error, retryable => false},
         maps:get(error, maps:get(data, Normalized))
     ).
 
@@ -567,7 +573,7 @@ http_stream_failure_notifies_consumer_test() ->
         ),
 
         ?assertEqual(
-            {error, #{code => provider_error}},
+            {error, #{code => provider_error, retryable => false}},
             Result
         ),
 
@@ -699,7 +705,7 @@ http_stream_consumer_cancellation_test() ->
 
         ?assertEqual(
             {error, #{
-                code => cancelled,
+                code => cancelled, retryable => false,
                 reason => consumer_stopped
             }},
             Result
@@ -815,7 +821,7 @@ http_stream_rejects_invalid_content_type_test() ->
         ),
 
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             Result
         )
     after
@@ -840,7 +846,8 @@ http_stream_rate_limit_is_normalized_test() ->
         ),
 
         ?assertEqual(
-            {error, #{code => rate_limited}},
+            {error, #{code => rate_limited, retryable => true,
+                http_status => 429}},
             Result
         )
     after
@@ -865,7 +872,8 @@ http_stream_authentication_error_is_normalized_test() ->
         ),
 
         ?assertEqual(
-            {error, #{code => authentication}},
+            {error, #{code => authentication, retryable => false,
+                http_status => 401}},
             Result
         )
     after
@@ -901,7 +909,7 @@ http_stream_ended_without_completion_test() ->
         ),
 
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             Result
         ),
 
@@ -944,7 +952,7 @@ http_stream_rejects_malformed_text_delta_test() ->
         ),
 
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             Result
         ),
 
@@ -1005,7 +1013,7 @@ http_stream_rejects_inconsistent_generation_id_test() ->
 
         ?assertEqual(
             {error, #{
-                code => invalid_response,
+                code => invalid_response, retryable => false,
                 reason => inconsistent_generation_id
             }},
             Result
@@ -1050,7 +1058,7 @@ http_stream_rejects_malformed_response_created_test() ->
         ),
 
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             Result
         )
     after
@@ -1076,7 +1084,7 @@ http_stream_rejects_failure_before_response_created_test() ->
         ),
 
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             Result
         )
     after
@@ -1107,7 +1115,7 @@ http_stream_consumer_exception_test() ->
 
         ?assertEqual(
             {error, #{
-                code => cancelled,
+                code => cancelled, retryable => false,
                 reason => consumer_failed
             }},
             Result
@@ -1139,7 +1147,7 @@ http_stream_consumer_invalid_return_test() ->
         ),
 
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             Result
         )
     after
@@ -1165,7 +1173,7 @@ http_stream_rejects_invalid_created_json_test() ->
         ),
 
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             Result
         )
     after
@@ -1200,7 +1208,7 @@ http_stream_rejects_invalid_delta_json_test() ->
         ),
 
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             Result
         ),
 
@@ -1238,7 +1246,7 @@ http_stream_timeout_test() ->
         ),
 
         ?assertEqual(
-            {error, #{code => timeout}},
+            {error, #{code => timeout, retryable => true}},
             Result
         )
     after
@@ -1347,7 +1355,7 @@ http_function_call_with_invalid_arguments_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -1996,7 +2004,8 @@ http_tool_loop_propagates_server_error_after_tool_execution_test() ->
         ),
 
         ?assertEqual(
-            {error, {llm_failed, #{code => provider_error}}},
+            {error, {llm_failed, #{code => provider_error, retryable => true,
+                http_status => 500}}},
             Result
         ),
 
@@ -2084,7 +2093,8 @@ http_tool_loop_propagates_rate_limit_after_tool_execution_test() ->
         ),
 
         ?assertEqual(
-            {error, {llm_failed, #{code => rate_limited}}},
+            {error, {llm_failed, #{code => rate_limited, retryable => true,
+                http_status => 429}}},
             Result
         ),
 
@@ -2159,7 +2169,7 @@ http_tool_loop_propagates_incomplete_response_after_tool_execution_test() ->
     try
         ?assertEqual(
             {error, {llm_failed, #{
-                code => provider_error,
+                code => provider_error, retryable => false,
                 reason => max_output_tokens
             }}},
             hayata_tool_loop:run(
@@ -2272,7 +2282,7 @@ http_tool_call_with_invalid_json_arguments_is_rejected_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -2296,7 +2306,7 @@ http_tool_call_without_call_id_is_rejected_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -2321,7 +2331,7 @@ http_tool_call_with_empty_call_id_is_rejected_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -2393,7 +2403,7 @@ http_mixed_valid_and_malformed_tool_calls_are_rejected_test() ->
 
     try
         ?assertEqual(
-            {error, #{code => invalid_response}},
+            {error, #{code => invalid_response, retryable => false}},
             hayata_openai:generate(valid_request(), Config)
         )
     after
@@ -2564,6 +2574,74 @@ http_tool_history_preserves_empty_tool_output_test() ->
     after
         exit(ServerPid, kill)
     end.
+
+normalize_sse_rate_limit_is_retryable_test() ->
+    State = #{generation_id => <<"gen-1">>},
+    Event = #{
+        event => <<"response.failed">>,
+        data =>
+            <<"{\"response\":{\"error\":"
+              "{\"code\":\"rate_limit_exceeded\"}}}">>
+    },
+
+    ?assertMatch(
+        {ok, [
+            #{
+                type := generation_failed,
+                data := #{
+                    error := #{
+                        code := rate_limited,
+                        retryable := true
+                    }
+                }
+            }
+        ], #{terminal := true}},
+        hayata_openai:normalize_sse_event(Event, State)
+    ).
+
+normalize_sse_server_error_is_retryable_test() ->
+    State = #{generation_id => <<"gen-1">>},
+    Event = #{
+        event => <<"error">>,
+        data => <<"{\"code\":\"server_error\"}">>
+    },
+
+    ?assertMatch(
+        {ok, [
+            #{
+                type := generation_failed,
+                data := #{
+                    error := #{
+                        code := provider_error,
+                        retryable := true
+                    }
+                }
+            }
+        ], #{terminal := true}},
+        hayata_openai:normalize_sse_event(Event, State)
+    ).
+
+normalize_sse_authentication_error_is_not_retryable_test() ->
+    State = #{generation_id => <<"gen-1">>},
+    Event = #{
+        event => <<"error">>,
+        data => <<"{\"code\":\"invalid_api_key\"}">>
+    },
+
+    ?assertMatch(
+        {ok, [
+            #{
+                type := generation_failed,
+                data := #{
+                    error := #{
+                        code := authentication,
+                        retryable := false
+                    }
+                }
+            }
+        ], #{terminal := true}},
+        hayata_openai:normalize_sse_event(Event, State)
+    ).
 
 -spec receive_stream_event_types(
     reference(),

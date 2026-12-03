@@ -30,7 +30,7 @@ generate_returns_normalized_response_test() ->
 
 generate_rejects_invalid_request_test() ->
     ?assertEqual(
-        {error, #{code => invalid_request}},
+        {error, #{code => invalid_request, retryable => false}},
         hayata_llm_adapter_mock:generate(#{}, #{})
     ).
 
@@ -76,7 +76,7 @@ stream_stops_when_consumer_rejects_event_test() ->
 
     ?assertEqual(
         {error, #{
-            code => cancelled,
+            code => cancelled, retryable => false,
             reason => {
                 consumer_rejected_event,
                 subscriber_unavailable
@@ -93,7 +93,7 @@ stream_rejects_invalid_request_test() ->
     Consumer = fun(_Event) -> ok end,
 
     ?assertEqual(
-        {error, #{code => invalid_request}},
+        {error, #{code => invalid_request, retryable => false}},
         hayata_llm_adapter_mock:generate_stream(
             #{},
             #{},

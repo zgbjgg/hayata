@@ -60,8 +60,11 @@
     provider_error |
     invalid_response.
 
+%% retryable is mandatory. It is metadata for the application or
+%% agent policy; Hayata does not retry automatically.
 -type normalized_error() :: #{
     code := error_code(),
+    retryable := boolean(),
     atom() => term()
 }.
 
@@ -78,9 +81,7 @@
 %% A normalized event emitted during a single generation.
 %%
 %% All events emitted by the same generate_stream/3 invocation
-%% must use the same generation_id. Changing the identifier
-%% causes Hayata to reject the stream with:
-%% #{code => invalid_response, reason => inconsistent_generation_id}.
+%% must use the same generation_id.
 -type stream_event() :: #{
     type := stream_event_type(),
     generation_id := term(),

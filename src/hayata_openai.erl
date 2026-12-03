@@ -58,13 +58,13 @@ generate(Request, Config) ->
                         {ok, Payload} ->
                             send_request(Payload, ApiKey, Config);
                         {error, _Reason} ->
-                            {error, #{code => invalid_request}}
+                            {error, hayata_llm_error:new(invalid_request)}
                     end;
                 _ ->
-                    {error, #{code => authentication}}
+                    {error, hayata_llm_error:new(authentication)}
             end;
         {error, _Reason} ->
-            {error, #{code => invalid_request}}
+            {error, hayata_llm_error:new(invalid_request)}
     end.
 
 %% @doc Generates a normalized response and emits streaming events.
@@ -89,16 +89,16 @@ generate_stream(Request, Config, Consumer)
                                 Consumer
                             );
                         {error, _Reason} ->
-                            {error, #{code => invalid_request}}
+                            {error, hayata_llm_error:new(invalid_request)}
                     end;
                 _ ->
-                    {error, #{code => authentication}}
+                    {error, hayata_llm_error:new(authentication)}
             end;
         {error, _Reason} ->
-            {error, #{code => invalid_request}}
+            {error, hayata_llm_error:new(invalid_request)}
     end;
 generate_stream(_Request, _Config, _Consumer) ->
-    {error, #{code => invalid_request}}.
+    {error, hayata_llm_error:new(invalid_request)}.
 
 -spec validate_provider_config(map()) -> ok | {error, term()}.
 validate_provider_config(Config) when is_map(Config) ->
@@ -488,12 +488,12 @@ send_request(Payload, ApiKey, Config) ->
     ) of
         {ok, {{_Version, 200, _ReasonPhrase}, _ResponseHeaders, ResponseBody}} ->
             decode_response(ResponseBody);
-        {ok, {{_Version, Status, _ReasonPhrase}, _Headers, ResponseBody}} ->
-            normalize_http_error(Status, ResponseBody);
+        {ok, {{_Version, Status, _ReasonPhrase}, ResponseHeaders, ResponseBody}} ->
+            normalize_http_error(Status, ResponseHeaders, ResponseBody);
         {error, timeout} ->
-            {error, #{code => timeout}};
-        {error, _Reason} ->
-            {error, #{code => provider_error}}
+            {error, hayata_llm_error:new(timeout)};
+        {error, Reason} ->
+            {error, hayata_llm_error:from_transport(Reason)}
     end.
 
 -spec send_stream_request(map(), binary(), map(), hayata_llm_adapter:consumer()) ->
@@ -534,9 +534,9 @@ send_stream_request(Payload, ApiKey, Config, Consumer) ->
                 #{}
             );
         {error, timeout} ->
-            {error, #{code => timeout}};
-        {error, _Reason} ->
-            {error, #{code => provider_error}}
+            {error, hayata_llm_error:new(timeout)};
+        {error, Reason} ->
+            {error, hayata_llm_error:from_transport(Reason)}
     end.
 
 -spec receive_stream_response(
@@ -566,15 +566,15 @@ receive_stream_response(RequestId, Timeout, Consumer, ParserState, EventState) -
                     httpc:cancel_request(RequestId),
                     {error, Error}
             end;
-        {http, {RequestId, {{_Version, Status, _Reason}, _Headers, Body}}} ->
-            normalize_http_error(Status, Body);
+        {http, {RequestId, {{_Version, Status, _Reason}, Headers, Body}}} ->
+            normalize_http_error(Status, Headers, Body);
         {http, {RequestId, {error, timeout}}} ->
-            {error, #{code => timeout}};
-        {http, {RequestId, {error, _Reason}}} ->
-            {error, #{code => provider_error}}
+            {error, hayata_llm_error:new(timeout)};
+        {http, {RequestId, {error, Reason}}} ->
+            {error, hayata_llm_error:from_transport(Reason)}
     after Timeout ->
         httpc:cancel_request(RequestId),
-        {error, #{code => timeout}}
+        {error, hayata_llm_error:new(timeout)}
     end.
 
 -spec receive_stream_chunk(
@@ -627,15 +627,15 @@ receive_stream_chunk(
                 {ok, Response} ->
                     {ok, Response};
                 error ->
-                    {error, #{code => invalid_response}}
+                    {error, hayata_llm_error:new(invalid_response)}
             end;
         {http, {RequestId, {error, timeout}}} ->
-            {error, #{code => timeout}};
-        {http, {RequestId, {error, _Reason}}} ->
-            {error, #{code => provider_error}}
+            {error, hayata_llm_error:new(timeout)};
+        {http, {RequestId, {error, Reason}}} ->
+            {error, hayata_llm_error:from_transport(Reason)}
     after Timeout ->
         httpc:cancel_request(RequestId),
-        {error, #{code => timeout}}
+        {error, hayata_llm_error:new(timeout)}
     end.
 
 
@@ -689,12 +689,12 @@ deliver_stream_events([Event | Rest], Consumer) ->
         ok ->
             deliver_stream_events(Rest, Consumer);
         {error, Reason} ->
-            {error, #{code => cancelled, reason => Reason}};
+            {error, hayata_llm_error:new(cancelled, #{reason => Reason})};
         _Other ->
-            {error, #{code => invalid_response}}
+            {error, hayata_llm_error:new(invalid_response)}
     catch
         _:_ ->
-            {error, #{code => cancelled, reason => consumer_failed}}
+            {error, hayata_llm_error:new(cancelled, #{reason => consumer_failed})}
     end.
 
 -spec stream_response_status(list()) ->
@@ -707,12 +707,12 @@ stream_response_status(Headers) ->
                 "text/event-stream"
             ) of
                 nomatch ->
-                    {error, #{code => invalid_response}};
+                    {error, hayata_llm_error:new(invalid_response)};
                 _ ->
                     ok
             end;
         false ->
-            {error, #{code => invalid_response}}
+            {error, hayata_llm_error:new(invalid_response)}
     end.
 
 -spec decode_response(binary()) ->
@@ -723,10 +723,10 @@ decode_response(Body) ->
         Response when is_map(Response) ->
             normalize_response(Response);
         _Other ->
-            {error, #{code => invalid_response}}
+            {error, hayata_llm_error:new(invalid_response)}
     catch
         _:_ ->
-            {error, #{code => invalid_response}}
+            {error, hayata_llm_error:new(invalid_response)}
     end.
 
 -spec normalize_response(map()) ->
@@ -764,7 +764,7 @@ normalize_response(
                 id => maps:get(<<"id">>, Response, undefined)
             }};
         _ ->
-            {error, #{code => invalid_response}}
+            {error, hayata_llm_error:new(invalid_response)}
     end;
 normalize_response(
     #{<<"status">> := <<"incomplete">>,
@@ -772,7 +772,7 @@ normalize_response(
 ) ->
     normalize_incomplete(Details);
 normalize_response(_Response) ->
-    {error, #{code => invalid_response}}.
+    {error, hayata_llm_error:new(invalid_response)}.
 
 -spec extract_text(list(), list()) ->
     {ok, binary()} | {error, term()}.
@@ -849,36 +849,16 @@ decode_tool_arguments(Arguments) ->
 -spec normalize_incomplete(map()) ->
     {error, hayata_llm_adapter:normalized_error()}.
 normalize_incomplete(#{<<"reason">> := <<"max_output_tokens">>}) ->
-    {error, #{
-        code => provider_error,
-        reason => max_output_tokens
-    }};
+    {error, hayata_llm_error:new(provider_error, #{reason => max_output_tokens})};
 normalize_incomplete(#{<<"reason">> := <<"content_filter">>}) ->
-    {error, #{
-        code => provider_error,
-        reason => content_filter
-    }};
+    {error, hayata_llm_error:new(provider_error, #{reason => content_filter})};
 normalize_incomplete(_Details) ->
-    {error, #{code => invalid_response}}.
+    {error, hayata_llm_error:new(invalid_response)}.
 
--spec normalize_http_error(non_neg_integer(), binary()) ->
+-spec normalize_http_error(non_neg_integer(), list(), binary()) ->
     {error, hayata_llm_adapter:normalized_error()}.
-normalize_http_error(401, _Body) ->
-    {error, #{code => authentication}};
-normalize_http_error(403, _Body) ->
-    {error, #{code => authentication}};
-normalize_http_error(408, _Body) ->
-    {error, #{code => timeout}};
-normalize_http_error(429, _Body) ->
-    {error, #{code => rate_limited}};
-normalize_http_error(400, _Body) ->
-    {error, #{code => invalid_request}};
-normalize_http_error(504, _Body) ->
-    {error, #{code => timeout}};
-normalize_http_error(Status, _Body) when Status >= 500 ->
-    {error, #{code => provider_error}};
-normalize_http_error(_Status, _Body) ->
-    {error, #{code => provider_error}}.
+normalize_http_error(Status, Headers, _Body) ->
+    {error, hayata_llm_error:from_http(Status, Headers, undefined)}.
 
 -spec parse_sse_chunk(binary(), map()) ->
     {[map()], map()}.
@@ -988,7 +968,7 @@ dispatch_sse_event(State) ->
     {ok, [hayata_llm_adapter:stream_event()], map()} |
     {error, hayata_llm_adapter:normalized_error(), map()}.
 normalize_sse_event(_Event, #{terminal := true} = State) ->
-    {error, #{code => invalid_response, reason => event_after_terminal}, State};
+    {error, hayata_llm_error:new(invalid_response, #{reason => event_after_terminal}), State};
 normalize_sse_event(
     #{event := <<"response.created">>, data := Data},
     State
@@ -1003,7 +983,7 @@ normalize_sse_event(
             ),
             {ok, [Event], State#{generation_id => Id}};
         _ ->
-            {error, #{code => invalid_response}, State}
+            {error, hayata_llm_error:new(invalid_response), State}
     end;
 normalize_sse_event(
     #{event := <<"response.output_text.delta">>, data := Data},
@@ -1035,7 +1015,7 @@ normalize_sse_event(
             ),
             {ok, [Event], State};
         _ ->
-            {error, #{code => invalid_response}, State}
+            {error, hayata_llm_error:new(invalid_response), State}
     end;
 normalize_sse_event(
     #{event := <<"response.completed">>, data := Data},
@@ -1082,24 +1062,22 @@ normalize_sse_event(
                             {error, Error, State}
                     end;
                 _OtherId ->
-                    {error, #{
-                        code => invalid_response,
-                        reason => inconsistent_generation_id
-                    }, State}
+                    {error, hayata_llm_error:new(invalid_response, #{reason => inconsistent_generation_id}), State}
             end;
         _ ->
-            {error, #{code => invalid_response}, State}
+            {error, hayata_llm_error:new(invalid_response), State}
     end;
+
 normalize_sse_event(
-    #{event := <<"response.failed">>},
+    #{event := <<"response.failed">>, data := Data},
     State
 ) ->
-    normalize_sse_failure(State);
+    normalize_sse_failure(State, Data);
 normalize_sse_event(
-    #{event := <<"error">>},
+    #{event := <<"error">>, data := Data},
     State
 ) ->
-    normalize_sse_failure(State);
+    normalize_sse_failure(State, Data);
 normalize_sse_event(_Event, State) ->
     {ok, [], State}.
 
@@ -1117,19 +1095,89 @@ decode_sse_data(Data) when is_binary(Data) ->
 decode_sse_data(_Data) ->
     {error, invalid_json_payload}.
 
--spec normalize_sse_failure(map()) ->
+
+-spec normalize_sse_failure(map(), binary()) ->
     {ok, [hayata_llm_adapter:stream_event()], map()} |
     {error, hayata_llm_adapter:normalized_error(), map()}.
-normalize_sse_failure(#{generation_id := GenerationId} = State) ->
-    Error = #{code => provider_error},
-    Event = stream_event(
-        generation_failed,
-        GenerationId,
-        #{error => Error}
-    ),
-    {ok, [Event], State#{terminal => true, error => Error}};
-normalize_sse_failure(State) ->
-    {error, #{code => invalid_response}, State}.
+normalize_sse_failure(
+    #{generation_id := GenerationId} = State,
+    Data
+) ->
+    case decode_sse_data(Data) of
+        {ok, Payload} ->
+            Error = normalize_sse_error(Payload),
+            Event = stream_event(
+                generation_failed,
+                GenerationId,
+                #{error => Error}
+            ),
+            {ok, [Event], State#{terminal => true, error => Error}};
+        {error, _Reason} ->
+            {error, hayata_llm_error:new(invalid_response), State}
+    end;
+normalize_sse_failure(State, _Data) ->
+    {error, hayata_llm_error:new(invalid_response), State}.
+
+-spec normalize_sse_error(map()) ->
+    hayata_llm_adapter:normalized_error().
+normalize_sse_error(Payload) ->
+    ProviderError = extract_sse_error(Payload),
+    ProviderCode = maps:get(<<"code">>, ProviderError, undefined),
+    normalize_sse_error_code(ProviderCode).
+
+-spec extract_sse_error(map()) -> map().
+extract_sse_error(#{<<"response">> := #{<<"error">> := Error}})
+        when is_map(Error) ->
+    Error;
+extract_sse_error(#{<<"error">> := Error}) when is_map(Error) ->
+    Error;
+extract_sse_error(Payload) ->
+    Payload.
+
+-spec normalize_sse_error_code(term()) ->
+    hayata_llm_adapter:normalized_error().
+normalize_sse_error_code(<<"rate_limit_exceeded">> = Code) ->
+    hayata_llm_error:new(rate_limited, #{
+        retryable => true,
+        provider_code => Code
+    });
+normalize_sse_error_code(<<"server_error">> = Code) ->
+    hayata_llm_error:new(provider_error, #{
+        retryable => true,
+        provider_code => Code
+    });
+normalize_sse_error_code(<<"temporarily_unavailable">> = Code) ->
+    hayata_llm_error:new(provider_error, #{
+        retryable => true,
+        provider_code => Code
+    });
+normalize_sse_error_code(<<"timeout">> = Code) ->
+    hayata_llm_error:new(timeout, #{
+        retryable => true,
+        provider_code => Code
+    });
+normalize_sse_error_code(<<"invalid_api_key">> = Code) ->
+    hayata_llm_error:new(authentication, #{
+        retryable => false,
+        provider_code => Code
+    });
+normalize_sse_error_code(<<"authentication_error">> = Code) ->
+    hayata_llm_error:new(authentication, #{
+        retryable => false,
+        provider_code => Code
+    });
+normalize_sse_error_code(<<"invalid_request_error">> = Code) ->
+    hayata_llm_error:new(invalid_request, #{
+        retryable => false,
+        provider_code => Code
+    });
+normalize_sse_error_code(undefined) ->
+    hayata_llm_error:new(provider_error);
+normalize_sse_error_code(Code) ->
+    hayata_llm_error:new(provider_error, #{
+        retryable => false,
+        provider_code => Code
+    }).
 
 -spec stream_event(atom(), term(), map()) ->
     hayata_llm_adapter:stream_event().
