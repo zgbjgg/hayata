@@ -18,12 +18,32 @@ jobs:
     container:
       image: erlang:29.1.1
 
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hayata
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hayata"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: hayata
+
     steps:
     - uses: actions/checkout@v4
     - name: Compile
       run: rebar3 compile
     - name: Run tests
-      run: rebar3 do eunit, cover
+      run: rebar3 as test do eunit, cover
     - name: Codecov
       uses: codecov/codecov-action@v2
       with:
