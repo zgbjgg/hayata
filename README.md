@@ -26,7 +26,8 @@ For Elixir applications, see the [Elixir integration guide](README_ELIXIR.md).
 -   OTP supervision and process monitoring for agents, nodes, edges,
     reducers, and edge watchers.
 -   Asynchronous invocation APIs and result notifications.
--   Invocation checkpoints and task-result persistence in Mnesia.
+-   Configurable invocation checkpoint and task-result storage, with
+    Mnesia, ETS, and PostgreSQL backends.
 -   Recovery of interrupted invocations, including parallel transitions.
 -   Conservative handling of uncertain tasks: a task marked as running
     without a durable result is not silently re-executed.
@@ -48,8 +49,9 @@ For Elixir applications, see the [Elixir integration guide](README_ELIXIR.md).
     not remain orphaned.
 -   **Reducer** --- a temporary process that collects edge results for
     an execution and produces a consolidated outcome.
--   **Task store** --- persists invocation checkpoints and task outcomes
-    in Mnesia.
+-   **Task store** --- provides a backend-independent interface for
+    invocation checkpoints and task outcomes, with configurable
+    persistence implementations.
 -   **Node supervisor** --- supervises node processes and restarts them
     after abnormal termination.
 
@@ -64,6 +66,146 @@ For Elixir applications, see the [Elixir integration guide](README_ELIXIR.md).
 rebar3 compile
 rebar3 eunit
 ```
+
+## Task store backends
+
+Hayata provides a configurable task store for persisting invocation
+checkpoints and task execution outcomes.
+
+The public `hayata_task_store` module acts as a stable facade. The
+storage implementation is selected through the Hayata application
+configuration and can be changed without modifying agent or edge
+code.
+
+### Available backends
+
+Hayata provides three Erlang/OTP backends:
+
+| Backend | Module | Persistence | Multi-node |
+|---|---|---|---|
+| Mnesia | `hayata_task_store_mnesia` | Disk-backed | Supported through Mnesia configuration |
+| ETS | `hayata_task_store_ets` | In-memory, volatile | No shared storage |
+| PostgreSQL | `hayata_task_store_postgres` | Database-backed | Shared database |
+
+**Mnesia** is the default backend and preserves the existing storage
+behavior. It uses disk-backed tables and synchronous transactions.
+
+**ETS** provides an in-memory implementation. Its data is lost when
+the backend process or Erlang VM terminates. It is intended for
+development, testing, and workloads that do not require recovery
+across restarts.
+
+**PostgreSQL** provides durable, shared storage through an Erlang-native
+PostgreSQL client. Multiple Hayata nodes can use the same database.
+
+### Configuration
+
+The backend is configured at application level using the
+`backend_store` application environment key.
+
+If no backend is configured, Hayata uses Mnesia.
+
+The default configuration is equivalent to:
+
+```erlang
+{hayata, [
+    {backend_store, #{
+        backend => hayata_task_store_mnesia,
+        options => #{}
+    }}
+]}.
+```
+
+The `backend` field identifies the implementation module.
+The `options` field contains backend-specific configuration.
+
+#### Using ETS
+
+```erlang
+{hayata, [
+    {backend_store, #{
+        backend => hayata_task_store_ets,
+        options => #{}
+    }}
+]}.
+```
+
+ETS does not provide persistence across process or VM restarts.
+Do not use it when durable recovery is required.
+
+#### Using PostgreSQL
+
+```erlang
+{hayata, [
+    {backend_store, #{
+        backend => hayata_task_store_postgres,
+        options => #{
+            host => "localhost",
+            port => 5432,
+            username => "postgres",
+            password => "postgres",
+            database => "hayata",
+            ssl => false,
+            timeout => 5000
+        }
+    }}
+]}.
+```
+
+The PostgreSQL backend creates the required Hayata tables when it
+initializes. The configured database user must have permission to
+create and access those tables.
+
+The PostgreSQL backend uses `epgsql`, which is an optional runtime
+dependency. Applications selecting this backend must add `epgsql`
+to their own dependencies.
+
+For example, with Rebar3:
+
+```erlang
+{deps, [
+    {hayata, "2.2.2"},
+    {epgsql, "4.8.0"}
+]}.
+```
+
+Applications using Mnesia or ETS do not need to install `epgsql`.
+
+### Backend lifecycle
+
+Hayata initializes the configured backend during application startup.
+If initialization fails, the Hayata supervisor fails to start.
+
+The task store facade owns backend initialization and termination.
+Backend lifecycle operations are idempotent where applicable, and
+the agent and edge APIs remain independent of the selected backend.
+
+### Implementing a custom backend
+
+The `hayata_task_store_backend` module defines the storage backend
+behavior.
+
+Custom implementations can provide their own persistence mechanism
+while preserving the contract expected by the Hayata runtime.
+
+A backend must implement:
+
+- `init/1`
+- `terminate/0`
+- `create_invocation/2`
+- `get_invocation/2`
+- `save_invocation/1`
+- `get_active_invocation/1`
+- `get_task/1`
+- `claim_task/2`
+- `save_task_result/2`
+
+The implementation is responsible for preserving the contract's
+atomicity and consistency guarantees, particularly when multiple
+processes or Hayata nodes operate on the same task.
+
+See `hayata_task_store_backend.erl` for the complete callback
+specifications.
 
 ## Quick start
 
@@ -618,17 +760,25 @@ published as a successful transition result.
 
 ## Durable checkpoints and recovery
 
-Hayata uses Mnesia to persist invocation checkpoints and task outcomes.
-The task store uses disk-backed Mnesia tables and synchronous
-transactions; completed task results and invocation checkpoints are
-flushed to the Mnesia log after writes.
+Hayata persists invocation checkpoints and task execution outcomes
+through its configured task store backend.
 
-A checkpoint captures the information required to identify and resume an
-invocation, including the invocation ID, current state and step, active
-execution, parallel results, and terminal result/error fields. When an
-agent starts and finds an unfinished invocation for its ID, it restores
-that invocation and reports `recovery_required` rather than accepting a
-new invocation on top of it.
+The persistence guarantees depend on the selected implementation:
+
+- **Mnesia:** uses disk-backed tables and synchronous transactions.
+  Completed task results and invocation checkpoints are flushed to
+  the Mnesia log after writes.
+- **ETS:** stores checkpoints in memory. Data is not preserved across
+  backend process or VM restarts.
+- **PostgreSQL:** stores checkpoints and task outcomes in a shared
+  PostgreSQL database using transactional operations.
+
+A checkpoint captures the information required to identify and resume
+an invocation, including the invocation ID, current state and step,
+active execution, parallel results, and terminal result/error fields.
+When an agent starts and finds an unfinished invocation for its ID,
+it restores that invocation and reports `recovery_required` rather
+than accepting a new invocation on top of it.
 
 Call `hayata_agent:recover(AgentPid)` to initiate recovery of the
 restored invocation.
@@ -658,9 +808,13 @@ cannot know whether that side effect occurred. Applications should use
 idempotency keys, external deduplication, or other application-level
 safeguards where retry safety matters.
 
-Durable recovery depends on preserving the configured Mnesia data
-directory across VM restarts. If that directory is removed or replaced,
-the persisted checkpoints are unavailable.
+Recovery availability depends on the selected backend and its
+configuration.
+
+For Mnesia, the configured data directory must be preserved across
+VM restarts. For PostgreSQL, the database and its persisted data must
+remain available. ETS does not preserve checkpoints across backend
+process or VM restarts and therefore cannot provide durable recovery.
 
 ### Reproducing VM restart scenarios
 
