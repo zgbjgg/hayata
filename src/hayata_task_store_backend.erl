@@ -41,3 +41,7 @@
     Result :: term()
 ) ->
     ok | {error, term()}.
+
+-callback start_mode() -> eager | deferred.
+
+-optional_callbacks([start_mode/0]).

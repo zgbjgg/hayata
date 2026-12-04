@@ -143,7 +143,19 @@ start_backend(Backend, Options) ->
         {module, Backend} ->
             case validate_backend(Backend) of
                 ok ->
-                    initialize_backend_module(Backend, Options);
+                    case erlang:function_exported(Backend, start_mode, 0) of
+                        true ->
+                            case Backend:start_mode() of
+                                eager ->
+                                    initialize_backend_module(Backend, Options);
+                                deferred ->
+                                    ok;
+                                Mode ->
+                                    {error, {invalid_backend_start_mode, Backend, Mode}}
+                            end;
+                        false ->
+                            initialize_backend_module(Backend, Options)
+                    end;
                 {error, _Reason} = Error ->
                     Error
             end;
