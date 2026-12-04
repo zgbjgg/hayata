@@ -31,6 +31,44 @@ mix deps.get
 mix compile
 ```
 
+## Application supervision
+
+When using Hayata from an Elixir application with the Ecto task store backend, add `Hayata` to the application's supervision tree immediately after the configured Ecto Repo.
+
+For example:
+
+```elixir
+def start(_type, _args) do
+  children = [
+    MyApp.Repo,
+    Hayata ## Add this
+  ]
+
+  Supervisor.start_link(
+    children,
+    strategy: :one_for_one,
+    name: MyApp.Supervisor
+  )
+end
+```
+
+Configure the Ecto backend in your application:
+
+```elixir
+config :hayata, :backend_store, %{
+  backend: Hayata.TaskStore.Ecto,
+  options: %{repo: MyApp.Repo}
+}
+```
+
+`Hayata` is a GenServer that initializes the configured Ecto task store after the Repo has started. It forces the initialization of deferred backends so that the Ecto Repo is available when Hayata creates its storage tables.
+
+The Ecto backend uses deferred initialization (`start_mode/0` returns `:deferred`). This prevents it from being initialized during Hayata's automatic OTP application startup, before the consumer's Repo is available.
+
+When a backend other than Ecto is configured, the `Hayata` child does nothing. The regular backend initialization behavior remains unchanged.
+
+The application owns and supervises its Ecto Repo. Hayata never starts or stops the Repo.
+
 ## Define an agent
 
 Use `Hayata.Agent` to import the `agent/1` DSL macro into a module:
