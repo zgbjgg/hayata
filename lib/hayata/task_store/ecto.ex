@@ -122,7 +122,14 @@ if Code.ensure_loaded?(Ecto) do
     defp initialize(repo) do
       case ensure_dependencies(repo) do
         :ok ->
-          initialize_tables(repo)
+          case initialize_tables(repo) do
+            :ok ->
+              :persistent_term.put(@repo_key, repo)
+              :ok
+
+            {:error, _reason} = error ->
+              error
+          end
 
         {:error, _reason} = error ->
           error
@@ -291,8 +298,8 @@ if Code.ensure_loaded?(Ecto) do
     # ---------------------------------------------------------------------------
 
     defp then_get_task(encoded_key, repo) do
-      encoded_key
-      |> repo.get(Task)
+      Task
+      |> repo.get(encoded_key)
       |> decode_task()
     end
 
