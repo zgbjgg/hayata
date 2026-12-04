@@ -3,6 +3,7 @@
 
 -export([
     ensure_started/0,
+    force_start_backend/0,
     stop/0,
     create_invocation/2,
     get_invocation/2,
@@ -95,6 +96,24 @@ inspect_task(Key) ->
             {ok, not_started};
         {error, Reason} ->
             {error, Reason}
+    end.
+
+%% @doc Forces starting backend.
+-spec force_start_backend() -> ok | {error, term()}.
+force_start_backend() ->
+    case application:get_env(hayata, backend_store) of
+        {ok, Configuration} ->
+            case {
+                maps:get(backend, Configuration, undefined),
+                maps:get(options, Configuration, #{})
+            } of
+                {Backend, Options} when is_atom(Backend), is_map(Options) ->
+                    initialize_backend_module(Backend, Options);
+                {error, _Reason} = Error ->
+                    Error
+            end;
+        {error, _Reason} ->
+            {error, invalid_backend_store_configuration}
     end.
 
 %% Internal functions.
