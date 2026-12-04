@@ -1,13 +1,13 @@
 defmodule Hayata do
   @moduledoc """
-  Starts Hayata under an Elixir application's supervision tree.
+  Starts Hayata integration under an Elixir application's supervision tree.
 
   Add this child after the configured Ecto Repo when using the Ecto
   task store backend.
 
   When Ecto is configured, this module initializes the task store
-  before starting Hayata's main supervisor. For other backends, it
-  does nothing because Hayata is started automatically.
+  after the Repo has started. For other backends, it does nothing
+  because Hayata is started automatically by OTP.
   """
 
   use GenServer
@@ -30,7 +30,7 @@ defmodule Hayata do
   defp start_ecto_backend do
     case :hayata_task_store.force_start_backend() do
       :ok ->
-          {:ok, %{}}
+        {:ok, %{}}
 
       {:error, reason} ->
         {:stop, {:task_store_start_failed, reason}}

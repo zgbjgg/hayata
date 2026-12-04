@@ -228,7 +228,7 @@ if Code.ensure_loaded?(Ecto) do
             |> Map.put(:agent_id, agent_id)
             |> Map.put(:status, :running)
             |> Map.put(:updated_at, now)
-            |> Map.put_new(:version, 1)
+            |> Map.put(:version, 1)
 
           attrs = %{
             agent_id: :erlang.term_to_binary(agent_id),
@@ -266,17 +266,21 @@ if Code.ensure_loaded?(Ecto) do
         Map.fetch(checkpoint, :invocation_id)
       } do
         {{:ok, agent_id}, {:ok, invocation_id}} ->
-          updated_at =
-            Map.get(checkpoint, :updated_at, System.system_time(:millisecond))
-
+          updated_at = System.system_time(:millisecond)
           status = Map.get(checkpoint, :status, :running)
+
+          n_checkpoint =
+            checkpoint
+            |> Map.put(:status, status)
+            |> Map.put(:updated_at, updated_at)
+            |> Map.put(:version, 1)
 
           attrs = %{
             agent_id: :erlang.term_to_binary(agent_id),
             invocation_id: :erlang.term_to_binary(invocation_id),
             status: status_text(status),
             updated_at: updated_at,
-            checkpoint: :erlang.term_to_binary(checkpoint)
+            checkpoint: :erlang.term_to_binary(n_checkpoint)
           }
 
           repo.insert_all(
@@ -316,7 +320,7 @@ if Code.ensure_loaded?(Ecto) do
         metadata
         |> Map.put(:status, :running)
         |> Map.put(:updated_at, now)
-        |> Map.put_new(:version, 1)
+        |> Map.put(:version, 1)
 
       attrs = %{
         task_key: :erlang.term_to_binary(key),
@@ -350,11 +354,20 @@ if Code.ensure_loaded?(Ecto) do
            status: "completed",
            checkpoint: checkpoint
          }) do
-      checkpoint = :erlang.binary_to_term(checkpoint)
-      {:ok, {:completed, Map.get(checkpoint, :result)}}
+      checkpoint
+      |> :erlang.binary_to_term()
+      |> completed_task_result()
     end
 
     defp claim_locked_task(0, _task) do
+      {:error, :task_execution_uncertain}
+    end
+
+    defp completed_task_result(%{result: result}) do
+      {:ok, {:completed, result}}
+    end
+
+    defp completed_task_result(_checkpoint) do
       {:error, :task_execution_uncertain}
     end
 
@@ -406,7 +419,7 @@ if Code.ensure_loaded?(Ecto) do
         |> Map.put(:result, result)
         |> Map.put(:completed_at, now)
         |> Map.put(:updated_at, now)
-        |> Map.put(:version, Map.get(existing_checkpoint, :version, 0) + 1)
+        |> Map.put(:version, 1)
 
       query =
         from(stored_task in Task,

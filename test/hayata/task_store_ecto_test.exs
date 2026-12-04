@@ -73,7 +73,8 @@ if Code.ensure_loaded?(Ecto) and Code.ensure_loaded?(Ecto.Adapters.Postgres) do
         checkpoint = %{
           invocation_id: invocation_id,
           input: %{prompt: "hello"},
-          state: %{counter: 1}
+          state: %{counter: 1},
+          version: 99
         }
 
         assert Store.create_invocation(agent_id, checkpoint) ==
@@ -141,7 +142,9 @@ if Code.ensure_loaded?(Ecto) and Code.ensure_loaded?(Ecto.Adapters.Postgres) do
           invocation_id: invocation_id,
           state: %{counter: 2},
           status: :running,
-          current_step: 2
+          current_step: 2,
+          updated_at: 1,
+          version: 99
         }
 
         assert Store.save_invocation(updated) == :ok
@@ -152,6 +155,9 @@ if Code.ensure_loaded?(Ecto) and Code.ensure_loaded?(Ecto.Adapters.Postgres) do
         assert stored.state == %{counter: 2}
         assert stored.current_step == 2
         assert stored.status == :running
+        assert stored.version == 1
+        assert stored.updated_at != 1
+        assert is_integer(stored.updated_at)
       end
 
       test "rejects an invocation without identity" do
@@ -218,7 +224,7 @@ if Code.ensure_loaded?(Ecto) and Code.ensure_loaded?(Ecto.Adapters.Postgres) do
       test "claims a new task for execution" do
         task_key = make_ref()
 
-        assert Store.claim_task(task_key, %{input: :hello}) ==
+        assert Store.claim_task(task_key, %{input: :hello, version: 99}) ==
                  {:ok, :execute}
 
         assert {:ok, checkpoint} = Store.get_task(task_key)
@@ -270,7 +276,7 @@ if Code.ensure_loaded?(Ecto) and Code.ensure_loaded?(Ecto.Adapters.Postgres) do
         assert checkpoint.custom_metadata == :preserved
         assert checkpoint.status == :completed
         assert checkpoint.result == result
-        assert checkpoint.version == 2
+        assert checkpoint.version == 1
       end
 
       test "returns the completed result when claiming a completed task" do
@@ -303,6 +309,32 @@ if Code.ensure_loaded?(Ecto) and Code.ensure_loaded?(Ecto.Adapters.Postgres) do
                  results,
                  &(&1 == {:error, :task_execution_uncertain})
                ) == 7
+      end
+
+      test "returns task_execution_uncertain when completed task has no result" do
+        task_key = make_ref()
+        now = System.system_time(:millisecond)
+
+        checkpoint = %{
+          status: :completed,
+          version: 1
+        }
+
+        {1, nil} =
+          Repo.insert_all(
+            Hayata.TaskStore.Ecto.Task,
+            [
+              %{
+                task_key: :erlang.term_to_binary(task_key),
+                status: "completed",
+                updated_at: now,
+                checkpoint: :erlang.term_to_binary(checkpoint)
+              }
+            ]
+          )
+
+        assert Store.claim_task(task_key, %{}) ==
+                 {:error, :task_execution_uncertain}
       end
     end
 
