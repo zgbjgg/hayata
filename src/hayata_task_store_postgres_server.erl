@@ -380,44 +380,75 @@ save_task_result(Key, Result, Connection) ->
     ).
 
 save_task_result_transaction(Key, Result, Connection) ->
-    Existing = case transaction_query(
-        Connection,
-        "SELECT checkpoint FROM hayata_tasks "
-        "WHERE task_key = $1::bytea FOR UPDATE",
-        [encode(Key)]
-    ) of
-        {ok, [Binary]} ->
-            decode(Binary);
-        {ok, []} ->
-            #{}
-    end,
     Timestamp = timestamp(),
-    UpdatedCheckpoint = maps:merge(
-        Existing,
-        #{
-            status => completed,
-            result => Result,
-            completed_at => Timestamp,
-            updated_at => Timestamp,
-            version => 1
-        }
-    ),
-    Sql =
+
+    InsertSql =
         "INSERT INTO hayata_tasks "
         "(task_key, status, updated_at, checkpoint) "
-        "VALUES ($1::bytea, 'completed', $2, $3::bytea) "
-        "ON CONFLICT (task_key) DO UPDATE SET "
-        "status = EXCLUDED.status, "
-        "updated_at = EXCLUDED.updated_at, "
-        "checkpoint = EXCLUDED.checkpoint",
-    Params = [
+        "VALUES ($1::bytea, 'running', $2, $3::bytea) "
+        "ON CONFLICT (task_key) DO NOTHING",
+
+    InsertParams = [
         encode(Key),
         Timestamp,
-        encode(UpdatedCheckpoint)
+        encode(#{})
     ],
-    case transaction_query(Connection, Sql, Params) of
-        {ok, _Rows} ->
-            ok
+
+    case transaction_query(
+        Connection,
+        InsertSql,
+        InsertParams
+    ) of
+        {ok, _} ->
+            SelectSql =
+                "SELECT checkpoint FROM hayata_tasks "
+                "WHERE task_key = $1::bytea FOR UPDATE",
+
+            case transaction_query(
+                Connection,
+                SelectSql,
+                [encode(Key)]
+            ) of
+                {ok, [Binary]} ->
+                    Existing = decode(Binary),
+
+                    CompletedAt = timestamp(),
+                    UpdatedCheckpoint = maps:merge(
+                        Existing,
+                        #{
+                            status => completed,
+                            result => Result,
+                            completed_at => CompletedAt,
+                            updated_at => CompletedAt,
+                            version => 1
+                        }
+                    ),
+
+                    UpdateSql =
+                        "UPDATE hayata_tasks SET "
+                        "status = 'completed', "
+                        "updated_at = $2, "
+                        "checkpoint = $3::bytea "
+                        "WHERE task_key = $1::bytea",
+
+                    UpdateParams = [
+                        encode(Key),
+                        maps:get(updated_at, UpdatedCheckpoint),
+                        encode(UpdatedCheckpoint)
+                    ],
+
+                    case transaction_query(
+                        Connection,
+                        UpdateSql,
+                        UpdateParams
+                    ) of
+                        {ok, _} ->
+                            ok
+                    end;
+
+                {ok, []} ->
+                    {error, task_row_not_found}
+            end
     end.
 
 %%%===================================================================
