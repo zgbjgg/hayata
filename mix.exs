@@ -28,7 +28,8 @@ defmodule Hayata.MixProject do
   defp deps(otp_release) do
     base = [
       {:telemetry, "1.4.2"},
-      {:ecto_sql, "~> 3.9.2", optional: true}
+      {:ecto_sql, "~> 3.9.2", optional: true},
+      {:postgrex, "~> 0.16", only: :test}
     ]
 
     case otp_release >= 27 do
