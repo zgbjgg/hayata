@@ -2,13 +2,16 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
--export([tests/1]).
+-export([tests/1, tests/2]).
 
 tests(Backend) ->
+    tests(Backend, #{}).
+
+tests(Backend, Options) ->
     {
         setup,
         fun() ->
-            ok = Backend:init(#{}),
+            ok = Backend:init(Options),
             Backend
         end,
         fun(InitializedBackend) ->
