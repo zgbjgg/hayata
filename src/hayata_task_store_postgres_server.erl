@@ -3,7 +3,7 @@
 -behaviour(gen_server).
 
 -export([
-    start_link/1,
+    start/1,
     stop/0,
     call/1
 ]).
@@ -36,9 +36,9 @@
 %%% API
 %%%===================================================================
 
--spec start_link(map()) -> gen_server:start_ret().
-start_link(Options) ->
-    gen_server:start_link(
+-spec start(map()) -> gen_server:start_ret().
+start(Options) ->
+    gen_server:start(
         {local, ?SERVER},
         ?MODULE,
         Options,

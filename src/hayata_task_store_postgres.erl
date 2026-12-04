@@ -21,30 +21,29 @@
 
 -spec init(map()) -> ok | {error, term()}.
 init(Options) when is_map(Options) ->
-    case hayata_task_store_postgres_server:start_link(Options) of
-        {ok, _Pid} ->
-            ok;
-        {error, {already_started, _Pid}} ->
-            ok;
-        {error, Reason} ->
-            {error, {
-                postgres_backend_initialization_failed,
-                Reason
-            }}
-    end;
+    with_server_lock(
+        fun() ->
+            case start_server(Options) of
+                ok ->
+                    persistent_term:put(
+                        {?MODULE, options},
+                        Options
+                    ),
+                    ok;
+                {error, Reason} ->
+                    {error, {
+                        postgres_backend_initialization_failed,
+                        Reason
+                    }}
+            end
+        end
+    );
 init(_Options) ->
     {error, invalid_postgres_options}.
 
 -spec terminate() -> ok | {error, term()}.
 terminate() ->
-    case catch_server_stop() of
-        ok ->
-            ok;
-        {error, backend_not_started} ->
-            ok;
-        {error, Reason} ->
-            {error, Reason}
-    end.
+    with_server_lock(fun stop_server/0).
 
 %%%===================================================================
 %%% Invocation operations
@@ -94,19 +93,87 @@ save_task_result(Key, Result) ->
 %%%===================================================================
 
 call(Request) ->
-    try hayata_task_store_postgres_server:call(Request) of
-        Reply ->
-            Reply
-    catch
-        exit:_Reason ->
-            {error, backend_not_started}
+    case ensure_server_started() of
+        ok ->
+            try hayata_task_store_postgres_server:call(Request) of
+                Reply ->
+                    Reply
+            catch
+                exit:Reason ->
+                    %% Do not retry the operation: its transaction
+                    %% may already have been committed.
+                    recover_server(),
+                    {error, {
+                        postgres_server_unavailable,
+                        Reason
+                    }}
+            end;
+        {error, Reason} ->
+            {error, Reason}
     end.
 
-catch_server_stop() ->
-    try hayata_task_store_postgres_server:stop() of
-        ok ->
-            ok
-    catch
-        exit:_Reason ->
-            {error, backend_not_started}
+ensure_server_started() ->
+    case persistent_term:get({?MODULE, options}, undefined) of
+        undefined ->
+            {error, backend_not_initialized};
+        Options ->
+            with_server_lock(
+                fun() ->
+                    start_server(Options)
+                end
+            )
+    end.
+
+start_server(Options) ->
+    case whereis(hayata_task_store_postgres_server) of
+        Pid when is_pid(Pid) ->
+            ok;
+        undefined ->
+            case hayata_task_store_postgres_server:start(Options) of
+                {ok, _Pid} ->
+                    ok;
+                {error, {already_started, _Pid}} ->
+                    ok;
+                {error, Reason} ->
+                    {error, Reason}
+            end
+    end.
+
+recover_server() ->
+    case persistent_term:get({?MODULE, options}, undefined) of
+        undefined ->
+            ok;
+        Options ->
+            with_server_lock(
+                fun() ->
+                    start_server(Options)
+                end
+            )
+    end.
+
+stop_server() ->
+    persistent_term:erase({?MODULE, options}),
+    case whereis(hayata_task_store_postgres_server) of
+        undefined ->
+            ok;
+        _Pid ->
+            try hayata_task_store_postgres_server:stop() of
+                ok ->
+                    ok
+            catch
+                exit:Reason ->
+                    {error, {
+                        postgres_server_stop_failed,
+                        Reason
+                    }}
+            end
+    end.
+
+with_server_lock(Function) ->
+    Lock = {{?MODULE, server_lifecycle}, self()},
+    case global:trans(Lock, Function) of
+        aborted ->
+            {error, postgres_server_lock_failed};
+        Result ->
+            Result
     end.
