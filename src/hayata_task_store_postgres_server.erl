@@ -17,6 +17,13 @@
     code_change/3
 ]).
 
+-ifdef(TEST).
+-export([
+    test_claim_task/3,
+    test_save_task_result/3
+]).
+-endif.
+
 %% epgsql is an optional runtime dependency.
 -ignore_xref([
     {epgsql, connect, 1},
@@ -194,6 +201,16 @@ execute({save_task_result, Key, Result}, Connection) ->
 
 execute(Request, _Connection) ->
     {error, {unsupported_request, Request}}.
+
+-ifdef(TEST).
+
+test_claim_task(Key, Metadata, Connection) ->
+    claim_task(Key, Metadata, Connection).
+
+test_save_task_result(Key, Result, Connection) ->
+    save_task_result(Key, Result, Connection).
+
+-endif.
 
 %%%===================================================================
 %%% Invocation operations
