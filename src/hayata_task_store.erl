@@ -1,7 +1,10 @@
+
 -module(hayata_task_store).
 
 -export([
     ensure_started/0,
+    force_start_backend/0,
+    stop/0,
     create_invocation/2,
     get_invocation/2,
     save_invocation/1,
@@ -12,213 +15,62 @@
     inspect_task/1
 ]).
 
--record(hayata_invocation_checkpoint, {
-    key,
-    checkpoint
-}).
-
--record(hayata_task_checkpoint, {
-    key,
-    checkpoint
-}).
-
--define(INVOCATION_TABLE, hayata_invocation_checkpoint).
--define(TASK_TABLE, hayata_task_checkpoint).
--define(SCHEMA_VERSION, 1).
+-define(DEFAULT_BACKEND, hayata_task_store_mnesia).
 
 -type checkpoint() :: map().
 -type task_key() :: term().
 
-%% @doc Starts Mnesia and ensures the durable checkpoint tables exist.
+%% @doc Initializes the configured task store backend once.
 -spec ensure_started() -> ok | {error, term()}.
 ensure_started() ->
-    case ensure_mnesia_started() of
-        ok ->
-            case create_tables() of
-                ok ->
-                    wait_for_tables();
-                {error, Reason} ->
-                    {error, Reason}
-            end;
-        {error, Reason} ->
-            {error, Reason}
-    end.
+    with_backend_lock(fun initialize_backend_locked/0).
 
-%% @doc Creates an invocation checkpoint if it does not already exist.
+%% @doc Terminates the configured backend and releases its reference.
+-spec stop() -> ok | {error, term()}.
+stop() ->
+    with_backend_lock(fun terminate_backend/0).
+
+%% @doc Creates an invocation checkpoint.
 -spec create_invocation(term(), checkpoint()) ->
     {ok, created | existing} | {error, term()}.
-create_invocation(AgentId, Checkpoint)
-        when is_map(Checkpoint) ->
-    case maps:find(invocation_id, Checkpoint) of
-        {ok, InvocationId} ->
-            Key = {AgentId, InvocationId},
-            InitialCheckpoint = Checkpoint#{
-                agent_id => AgentId,
-                status => running,
-                version => ?SCHEMA_VERSION,
-                updated_at => erlang:system_time(millisecond)
-            },
-            transaction_create(
-                ?INVOCATION_TABLE,
-                Key,
-                InitialCheckpoint
-            );
-        error ->
-            {error, missing_invocation_id}
-    end;
-create_invocation(_AgentId, _Checkpoint) ->
-    {error, invalid_checkpoint}.
+create_invocation(AgentId, Checkpoint) ->
+    call_backend(create_invocation, [AgentId, Checkpoint]).
 
-%% @doc Retrieves an invocation checkpoint by agent and invocation ID.
+%% @doc Retrieves an invocation checkpoint.
 -spec get_invocation(term(), term()) ->
     {ok, checkpoint()} | {error, term()}.
 get_invocation(AgentId, InvocationId) ->
-    transaction_get(
-        ?INVOCATION_TABLE,
-        {AgentId, InvocationId}
-    ).
+    call_backend(get_invocation, [AgentId, InvocationId]).
 
 %% @doc Persists an updated invocation checkpoint.
 -spec save_invocation(checkpoint()) -> ok | {error, term()}.
-save_invocation(Checkpoint) when is_map(Checkpoint) ->
-    case {maps:find(agent_id, Checkpoint),
-          maps:find(invocation_id, Checkpoint)} of
-        {{ok, AgentId}, {ok, InvocationId}} ->
-            Key = {AgentId, InvocationId},
-            UpdatedCheckpoint = Checkpoint#{
-                version => ?SCHEMA_VERSION,
-                updated_at => erlang:system_time(millisecond)
-            },
-            transaction_write(
-                ?INVOCATION_TABLE,
-                Key,
-                UpdatedCheckpoint
-            );
-        _ ->
-            {error, missing_checkpoint_identity}
-    end;
-save_invocation(_Checkpoint) ->
-    {error, invalid_checkpoint}.
+save_invocation(Checkpoint) ->
+    call_backend(save_invocation, [Checkpoint]).
 
-%% @doc Retrieves a task checkpoint by its stable logical key.
+%% @doc Retrieves a task checkpoint.
 -spec get_task(task_key()) ->
     {ok, checkpoint()} | {error, term()}.
 get_task(Key) ->
-    transaction_get(?TASK_TABLE, Key).
+    call_backend(get_task, [Key]).
 
-
-%% @doc Atomically claims a task or returns its persisted outcome.
+%% @doc Atomically claims a task.
 -spec claim_task(term(), map()) ->
     {ok, execute | {completed, term()}}
-    | {error, task_execution_uncertain}
     | {error, term()}.
-claim_task(Key, Metadata) when is_map(Metadata) ->
-    Timestamp = erlang:system_time(millisecond),
-    Transaction = fun() ->
-        case mnesia:read(?TASK_TABLE, Key, write) of
-            [] ->
-                Checkpoint = Metadata#{
-                    status => running,
-                    started_at => Timestamp,
-                    updated_at => Timestamp,
-                    version => ?SCHEMA_VERSION
-                },
-                mnesia:write({
-                    ?TASK_TABLE,
-                    Key,
-                    Checkpoint
-                }),
-                execute;
-            [{?TASK_TABLE, Key, Checkpoint}] ->
-                case maps:find(status, Checkpoint) of
-                    {ok, completed} ->
-                        case maps:find(result, Checkpoint) of
-                            {ok, Result} ->
-                                {completed, Result};
-                            error ->
-                                task_execution_uncertain
-                        end;
-                    _ ->
-                        task_execution_uncertain
-                end
-        end
-    end,
-    ResultTrx = mnesia:sync_transaction(Transaction),
-    mnesia:dump_log(),
-    case ResultTrx of
-        {atomic, execute} ->
-            {ok, execute};
-        {atomic, {completed, Result}} ->
-            {ok, {completed, Result}};
-        {atomic, task_execution_uncertain} ->
-            {error, task_execution_uncertain};
-        {aborted, Reason} ->
-            {error, Reason}
-    end;
-claim_task(_Key, _Metadata) ->
-    {error, invalid_metadata}.
+claim_task(Key, Metadata) ->
+    call_backend(claim_task, [Key, Metadata]).
 
-%% @doc Persists a completed task result before notifying other processes.
--spec save_task_result(task_key(), term()) -> ok | {error, term()}.
+%% @doc Persists a completed task result.
+-spec save_task_result(task_key(), term()) ->
+    ok | {error, term()}.
 save_task_result(Key, Result) ->
-    Timestamp = erlang:system_time(millisecond),
-    Transaction = fun() ->
-        Existing = case mnesia:read(?TASK_TABLE, Key, write) of
-            [{?TASK_TABLE, Key, Current}] ->
-                Current;
-            [] ->
-                #{}
-        end,
-        Checkpoint = maps:merge(
-            Existing,
-            #{
-                status => completed,
-                result => Result,
-                completed_at => Timestamp,
-                updated_at => Timestamp,
-                version => ?SCHEMA_VERSION
-            }
-        ),
-        mnesia:write({
-            ?TASK_TABLE,
-            Key,
-            Checkpoint
-        })
-    end,
-    ResultTrx = transaction_result(mnesia:sync_transaction(Transaction)),
-    mnesia:dump_log(),
-    ResultTrx.
+    call_backend(save_task_result, [Key, Result]).
 
-%% @doc Retrieves the most recently updated running invocation for an agent.
+%% @doc Retrieves the most recently updated running invocation.
 -spec get_active_invocation(term()) ->
     {ok, checkpoint()} | {error, term()}.
 get_active_invocation(AgentId) ->
-    Transaction = fun() ->
-        mnesia:foldl(
-            fun
-                ({?INVOCATION_TABLE, {StoredAgentId, _InvocationId}, Checkpoint}, Acc)
-                        when StoredAgentId =:= AgentId ->
-                    case maps:get(status, Checkpoint, undefined) of
-                        running ->
-                            select_latest_invocation(Checkpoint, Acc);
-                        _ ->
-                            Acc
-                    end;
-                (_Record, Acc) ->
-                    Acc
-            end,
-            none,
-            ?INVOCATION_TABLE
-        )
-    end,
-    case mnesia:transaction(Transaction) of
-        {atomic, {ok, Checkpoint}} ->
-            {ok, Checkpoint};
-        {atomic, none} ->
-            {error, not_found};
-        {aborted, Reason} ->
-            {error, Reason}
-    end.
+    call_backend(get_active_invocation, [AgentId]).
 
 %% @doc Classifies a persisted task without executing or modifying it.
 -spec inspect_task(task_key()) ->
@@ -246,150 +98,174 @@ inspect_task(Key) ->
             {error, Reason}
     end.
 
-%% Internal functions
+%% @doc Forces starting backend.
+-spec force_start_backend() -> ok | {error, term()}.
+force_start_backend() ->
+    case application:get_env(hayata, backend_store) of
+        {ok, Configuration} ->
+            case {
+                maps:get(backend, Configuration, undefined),
+                maps:get(options, Configuration, #{})
+            } of
+                {Backend, Options} when is_atom(Backend), is_map(Options) ->
+                    initialize_backend_module(Backend, Options);
+                {error, _Reason} = Error ->
+                    Error
+            end;
+        {error, _Reason} ->
+            {error, invalid_backend_store_configuration}
+    end.
 
--spec ensure_mnesia_started() -> ok | {error, term()}.
-ensure_mnesia_started() ->
-    case lists:keymember(
-        mnesia,
-        1,
-        application:which_applications()
-    ) of
-        true ->
-            ok;
-        false ->
-            case ensure_schema() of
+%% Internal functions.
+
+initialize_backend(Configuration) when is_map(Configuration) ->
+    case {
+        maps:get(backend, Configuration, undefined),
+        maps:get(options, Configuration, #{})
+    } of
+        {Backend, Options} when is_atom(Backend), is_map(Options) ->
+            start_backend(Backend, Options);
+        _ ->
+            {error, invalid_backend_store_configuration}
+    end;
+initialize_backend(_Configuration) ->
+    {error, invalid_backend_store_configuration}.
+
+-spec default_configuration() -> map().
+default_configuration() ->
+    #{
+        backend => ?DEFAULT_BACKEND,
+        options => #{}
+    }.
+
+-spec initialize_backend_locked() -> ok | {error, term()}.
+initialize_backend_locked() ->
+    case persistent_term:get({?MODULE, backend}, undefined) of
+        undefined ->
+            initialize_backend_from_config();
+        _Backend ->
+            ok
+    end.
+
+-spec initialize_backend_from_config() -> ok | {error, term()}.
+initialize_backend_from_config() ->
+    case application:get_env(hayata, backend_store) of
+        {ok, Configuration} ->
+            initialize_backend(Configuration);
+        undefined ->
+            initialize_backend(default_configuration())
+    end.
+
+-spec start_backend(module(), map()) -> ok | {error, term()}.
+start_backend(Backend, Options) ->
+    case code:ensure_loaded(Backend) of
+        {module, Backend} ->
+            case validate_backend(Backend) of
                 ok ->
-                    case application:ensure_all_started(mnesia) of
-                        {ok, _Started} -> ok;
-                        {error, Reason} -> {error, Reason}
+                    case erlang:function_exported(Backend, start_mode, 0) of
+                        true ->
+                            case Backend:start_mode() of
+                                eager ->
+                                    initialize_backend_module(Backend, Options);
+                                deferred ->
+                                    ok;
+                                Mode ->
+                                    {error, {invalid_backend_start_mode, Backend, Mode}}
+                            end;
+                        false ->
+                            initialize_backend_module(Backend, Options)
                     end;
-                {error, Reason} ->
-                    {error, Reason}
-            end
-    end.
-
--spec ensure_schema() -> ok | {error, term()}.
-ensure_schema() ->
-    normalize_schema_result(mnesia:create_schema([node()])).
-
--spec normalize_schema_result(term()) -> ok | {error, term()}.
-normalize_schema_result(ok) ->
-    ok;
-normalize_schema_result({error, {already_exists, _Node}}) ->
-    ok;
-normalize_schema_result({error, {_, {already_exists, _Node}}}) ->
-    ok;
-normalize_schema_result({error, Reason}) ->
-    {error, Reason};
-normalize_schema_result(Other) ->
-    {error, Other}.
-
--spec select_latest_invocation(checkpoint(), term()) ->
-    {ok, checkpoint()}.
-select_latest_invocation(Checkpoint, none) ->
-    {ok, Checkpoint};
-select_latest_invocation(Checkpoint, {ok, Existing}) ->
-    NewTimestamp = maps:get(updated_at, Checkpoint, 0),
-    ExistingTimestamp = maps:get(updated_at, Existing, 0),
-    case NewTimestamp > ExistingTimestamp of
-        true ->
-            {ok, Checkpoint};
-        false ->
-            {ok, Existing}
-    end.
-
--spec create_tables() -> ok | {error, term()}.
-create_tables() ->
-    case create_table(
-        ?INVOCATION_TABLE,
-        record_info(fields, hayata_invocation_checkpoint)
-    ) of
-        ok ->
-            create_table(
-                ?TASK_TABLE,
-                record_info(fields, hayata_task_checkpoint)
-            );
+                {error, _Reason} = Error ->
+                    Error
+            end;
         {error, Reason} ->
-            {error, Reason}
+            {error, {backend_not_available, Backend, Reason}}
     end.
 
--spec create_table(atom(), [atom()]) -> ok | {error, term()}.
-create_table(Table, Attributes) ->
-    Options = [
-        {attributes, Attributes},
-        {type, set},
-        {disc_copies, [node()]}
+-spec validate_backend(module()) -> ok | {error, term()}.
+validate_backend(Backend) ->
+    RequiredCallbacks = [
+        {init, 1},
+        {terminate, 0},
+        {create_invocation, 2},
+        {get_invocation, 2},
+        {save_invocation, 1},
+        {get_active_invocation, 1},
+        {get_task, 1},
+        {claim_task, 2},
+        {save_task_result, 2}
     ],
-    case mnesia:create_table(Table, Options) of
-        {atomic, ok} ->
+    MissingCallbacks = lists:filter(
+        fun({Function, Arity}) ->
+            not erlang:function_exported(Backend, Function, Arity)
+        end,
+        RequiredCallbacks
+    ),
+    case MissingCallbacks of
+        [] ->
             ok;
-        {aborted, {already_exists, Table}} ->
-            ok;
-        {aborted, Reason} ->
-            {error, {table_creation_failed, Table, Reason}}
+        _ ->
+            {error, {invalid_backend, Backend, {missing_callbacks, MissingCallbacks}}}
     end.
 
--spec wait_for_tables() -> ok | {error, term()}.
-wait_for_tables() ->
-    Tables = [?INVOCATION_TABLE, ?TASK_TABLE],
-    case mnesia:wait_for_tables(Tables, 5000) of
-        ok ->
-            ok;
-        {timeout, Remaining} ->
-            {error, {table_wait_timeout, Remaining}};
-        {error, Reason} ->
-            {error, {table_wait_failed, Reason}}
-    end.
-
--spec transaction_create(atom(), term(), checkpoint()) ->
-    {ok, created | existing} | {error, term()}.
-transaction_create(Table, Key, Checkpoint) ->
-    Transaction = fun() ->
-        case mnesia:read(Table, Key, write) of
-            [] ->
-                mnesia:write({Table, Key, Checkpoint}),
-                created;
-            [_Existing] ->
-                existing
-        end
-    end,
-    ResultTrx = mnesia:sync_transaction(Transaction),
-    mnesia:dump_log(),
-    case ResultTrx of
-        {atomic, Outcome} ->
-            {ok, Outcome};
-        {aborted, Reason} ->
-            {error, Reason}
-    end.
-
--spec transaction_get(atom(), term()) ->
-    {ok, checkpoint()} | {error, term()}.
-transaction_get(Table, Key) ->
-    Transaction = fun() ->
-        mnesia:read(Table, Key, read)
-    end,
-    case mnesia:transaction(Transaction) of
-        {atomic, [{Table, Key, Checkpoint}]} ->
-            {ok, Checkpoint};
-        {atomic, []} ->
-            {error, not_found};
-        {aborted, Reason} ->
-            {error, Reason}
-    end.
-
--spec transaction_write(atom(), term(), checkpoint()) ->
+-spec initialize_backend_module(module(), map()) ->
     ok | {error, term()}.
-transaction_write(Table, Key, Checkpoint) ->
-    Transaction = fun() ->
-        mnesia:write({Table, Key, Checkpoint})
-    end,
-    ResultTrx = transaction_result(mnesia:sync_transaction(Transaction)),
-    mnesia:dump_log(),
-    ResultTrx.
+initialize_backend_module(Backend, Options) ->
+    case Backend:init(Options) of
+        ok ->
+            persistent_term:put({?MODULE, backend}, Backend),
+            ok;
+        {error, Reason} ->
+            {error, {backend_init_failed, Backend, Reason}};
+        Other ->
+            {error, {invalid_backend_init_result, Backend, Other}}
+    end.
 
--spec transaction_result(term()) -> ok | {error, term()}.
-transaction_result({atomic, _Result}) ->
-    ok;
-transaction_result({aborted, Reason}) ->
-    {error, Reason}.
+-spec call_backend(atom(), list()) -> term().
+call_backend(Function, Arguments) ->
+    case persistent_term:get({?MODULE, backend}, undefined) of
+        undefined ->
+            {error, backend_not_started};
+        Backend ->
+            apply(Backend, Function, Arguments)
+    end.
+
+-spec with_backend_lock(fun(() -> term())) -> term().
+with_backend_lock(Function) ->
+    Lock = {{?MODULE, backend_lifecycle}, self()},
+    case global:trans(Lock, Function) of
+        aborted ->
+            {error, backend_lock_failed};
+        Result ->
+            Result
+    end.
+
+-spec terminate_backend() -> ok | {error, term()}.
+terminate_backend() ->
+    case persistent_term:get({?MODULE, backend}, undefined) of
+        undefined ->
+            ok;
+        Backend ->
+            terminate_backend_module(Backend)
+    end.
+
+-spec terminate_backend_module(module()) -> ok | {error, term()}.
+terminate_backend_module(Backend) ->
+    try Backend:terminate() of
+        ok ->
+            persistent_term:erase({?MODULE, backend}),
+            ok;
+        Other ->
+            persistent_term:erase({?MODULE, backend}),
+            {error, {invalid_backend_terminate_result, Backend, Other}}
+    catch
+        Class:Reason:Stacktrace ->
+            persistent_term:erase({?MODULE, backend}),
+            {error, {
+                backend_terminate_failed,
+                Backend,
+                Class,
+                Reason,
+                Stacktrace
+            }}
+    end.

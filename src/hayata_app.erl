@@ -13,6 +13,6 @@ start(_StartType, _StartArgs) ->
     hayata_sup:start_link().
 
 stop(_State) ->
-    ok.
+    hayata_task_store:stop().
 
 %% internal functions

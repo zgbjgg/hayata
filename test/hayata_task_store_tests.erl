@@ -450,3 +450,46 @@ get_missing_task_test() ->
             1
         })
     ).
+
+invalid_backend_missing_callbacks_test() ->
+    ok = hayata_task_store:stop(),
+
+    PreviousConfig = application:get_env(hayata, backend_store),
+
+    try
+        ok = application:set_env(
+            hayata,
+            backend_store,
+            #{
+                backend => hayata_task_store_invalid_backend,
+                options => #{}
+            }
+        ),
+
+        ?assertEqual(
+            {error, {
+                invalid_backend,
+                hayata_task_store_invalid_backend,
+                {missing_callbacks, [
+                    {terminate, 0},
+                    {create_invocation, 2},
+                    {get_invocation, 2},
+                    {save_invocation, 1},
+                    {get_active_invocation, 1},
+                    {get_task, 1},
+                    {claim_task, 2},
+                    {save_task_result, 2}
+                ]}
+            }},
+            hayata_task_store:ensure_started()
+        )
+    after
+        ok = hayata_task_store:stop(),
+        restore_backend_config(PreviousConfig),
+        ok = hayata_task_store:ensure_started()
+    end.
+
+restore_backend_config({ok, Configuration}) ->
+    application:set_env(hayata, backend_store, Configuration);
+restore_backend_config(undefined) ->
+    application:unset_env(hayata, backend_store).
