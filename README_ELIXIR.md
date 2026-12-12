@@ -212,6 +212,8 @@ For a standalone agent:
 | `recover(agent_supervisor_pid)` | Attempts recovery of an invocation that requires recovery. |
 | `stop(agent_supervisor_pid)` | Stops the agent and its complete supervision tree. |
 | `stream(agent_supervisor_pid, input, options \\ [])` | Starts invocation and returns a lazy Elixir stream of invocation events. |
+| `pending_interventions(agent_supervisor_pid)` | Returns pending interventions keyed by intervention ID. |
+| `resume(agent_supervisor_pid, intervention_id, response)` | Resumes a node after a human response. |
 
 Start an invocation and subscribe to its terminal result:
 
@@ -293,6 +295,254 @@ expires.
 
 The manual subscriber API (`run/3` with `subscriber` and `stream`)
 remains available and unchanged.
+
+## Human-in-the-loop (HITL)
+
+A node can pause an invocation and request a human decision by
+returning `{:interrupt, request}`. The request can be any term meaningful
+to the application. Hayata persists the intervention before emitting
+the `:human_intervention_required` event.
+
+When the node is resumed, it runs again with the reserved
+`context.hayata_intervention` value containing the `:intervention_id`,
+`:request`, and `:response`:
+
+```elixir
+node "approval", context do
+  case Map.get(context, :hayata_intervention) do
+    nil ->
+      {:interrupt,
+       %{
+         kind: :purchase_order_approval,
+         message: "A human must approve this purchase order",
+         document: context.input
+       }}
+
+    %{response: response} ->
+      %{
+        approval: response,
+        document: context.input,
+        processed: true
+      }
+  end
+end
+```
+
+The first execution returns the request. After a response is submitted,
+Hayata re-executes only this node; previously completed nodes are not
+repeated.
+
+### Sequential HITL with Hayata.Agent.stream/3
+
+The stream is lazy: the invocation starts when it is enumerated. Handle
+the intervention event inside the enumeration and call
+`Hayata.Agent.resume/3` before continuing. This keeps the same stream
+enumeration—and therefore the same invocation—alive while the
+interrupted node resumes.
+
+```elixir
+def run(supervisor, input) do
+  supervisor
+  |> Hayata.Agent.stream(input, timeout: :infinity)
+  |> Enum.reduce_while({:ok, nil}, fn event, _acc ->
+    IO.inspect(event, label: "Agent event")
+
+    case event.type do
+      :human_intervention_required ->
+        intervention = event.data
+        IO.inspect(intervention.request, label: "Approval required")
+
+        response = %{
+          approved: true,
+          comment: "Approved by a human"
+        }
+
+        case Hayata.Agent.resume(
+               supervisor,
+               intervention.intervention_id,
+               response
+             ) do
+          {:ok, execution_id} ->
+            IO.inspect(execution_id, label: "Resumed execution")
+            {:cont, {:ok, nil}}
+
+          {:error, reason} ->
+            {:halt, {:error, reason}}
+        end
+
+      :invocation_completed ->
+        {:halt, {:ok, event.data}}
+
+      :invocation_failed ->
+        {:halt, {:error, event.data}}
+
+      _ ->
+        {:cont, {:ok, nil}}
+    end
+  end)
+end
+```
+
+The example uses an automatic response to keep the flow self-contained;
+replace it with a UI interaction, message queue, or other application
+mechanism for collecting the human decision. `timeout: :infinity`
+disables the stream's inactivity timeout while waiting for the response.
+The agent's `execution_timeout` is a separate runtime setting.
+
+Do not halt the stream when the intervention event arrives. Resume the
+intervention from inside the callback and return `{:cont, accumulator}`
+so enumeration can receive events produced by the resumed node.
+Do not enumerate the same stream a second time: each enumeration starts
+a new invocation.
+
+### Parallel HITL with Hayata.Agent.stream/3
+
+The same consumer pattern works for parallel transitions. In this
+example, the approval branch pauses for a human response while the
+enrichment branch runs independently. The reducer handles the approval
+event and continues consuming the same stream; the runtime performs
+fan-in after both branches have completed.
+
+```elixir
+defmodule ParallelApproval.Agent do
+  use Hayata.Agent
+
+  agent do
+    id "parallel_approval_example"
+    state %{}
+
+    node "approval", context do
+      case Map.get(context, :hayata_intervention) do
+        nil ->
+          {:interrupt,
+           %{
+             type: :document_approval,
+             message: "Please approve this document",
+             document_id: context.input.document_id
+           }}
+
+        %{response: response} ->
+          %{
+            approval: response,
+            document_id: context.input.document_id
+          }
+      end
+    end
+
+    node "enrichment", context do
+      %{
+        document_id: context.input.document_id,
+        metadata: %{
+          source: "automatic_enrichment",
+          enriched: true
+        }
+      }
+    end
+
+    decision do
+      on_step 0, context do
+        parallel ["approval", "enrichment"], input: context.input
+      end
+
+      on_step 2, context do
+        [approval, enrichment] = context.parallel_results
+        finish %{approval: approval, enrichment: enrichment}
+      end
+    end
+
+    max_steps 5
+    execution_timeout 60_000
+  end
+end
+
+defmodule ParallelApproval do
+  def run do
+    input = %{
+      document_id: "DOC-001",
+      document: "Document awaiting approval"
+    }
+
+    with {:ok, supervisor} <-
+           Hayata.Agent.start_link(ParallelApproval.Agent.config()) do
+      try do
+        stream =
+          Hayata.Agent.stream(
+            supervisor,
+            input,
+            timeout: :infinity
+          )
+
+        consume(stream, supervisor)
+      after
+        Hayata.Agent.stop(supervisor)
+      end
+    end
+  end
+
+  defp consume(stream, supervisor) do
+    Enum.reduce_while(stream, {:ok, nil}, fn event, _acc ->
+      IO.inspect(event, label: "Agent event")
+
+      case event.type do
+        :human_intervention_required ->
+          intervention = event.data
+          IO.inspect(intervention.request, label: "Approval required")
+
+          response = %{
+            approved: true,
+            comment: "Approved by a human"
+          }
+
+          case Hayata.Agent.resume(
+                 supervisor,
+                 intervention.intervention_id,
+                 response
+               ) do
+            {:ok, execution_id} ->
+              IO.inspect(execution_id, label: "Resumed execution")
+              {:cont, {:ok, nil}}
+
+            {:error, reason} ->
+              {:halt, {:error, reason}}
+          end
+
+        :invocation_completed ->
+          {:halt, {:ok, event.data}}
+
+        :invocation_failed ->
+          {:halt, {:error, event.data}}
+
+        _ ->
+          {:cont, {:ok, nil}}
+      end
+    end)
+  end
+end
+```
+
+For multiple interrupted branches, the consumer receives one
+`:human_intervention_required` event per intervention. Call `resume/3`
+with each event's own `intervention_id`; resolving one intervention
+does not resolve the others.
+
+### Inspecting pending interventions
+
+`Hayata.Agent.pending_interventions/1` returns a map keyed by
+intervention ID. `Hayata.Agent.info/1` also exposes
+`pending_interventions` and the agent's `:waiting_for_input` status.
+
+```elixir
+pending = Hayata.Agent.pending_interventions(supervisor)
+
+Enum.each(pending, fn {intervention_id, intervention} ->
+  IO.inspect({intervention_id, intervention.request})
+end)
+```
+
+A new invocation is rejected while interventions are pending.
+`Hayata.Agent.resume/3` returns `{:ok, execution_id}` when the
+interrupted node execution is restarted, or an error tuple if the
+intervention cannot be found or resumed.
 
 ## Node capabilities
 

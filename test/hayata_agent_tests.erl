@@ -5350,6 +5350,409 @@ rag_works_without_llm_configuration_test() ->
         )
     end).
 
+node_interruption_persists_checkpoint_test() ->
+    Config = #{
+        id => make_ref(),
+        state => #{amount => 100},
+        nodes => #{
+            approval => fun(_State) ->
+                {interrupt, #{
+                    type => approval,
+                    message => <<"Approve this operation">>,
+                    amount => 100
+                }}
+            end
+        },
+        decision_policy => fun(Context) ->
+            case maps:get(step, Context) of
+                0 -> {next, approval, undefined};
+                1 -> {finish, maps:get(state, Context)}
+            end
+        end,
+        max_steps => 3
+    },
+
+    with_agent(Config, fun(Agent) ->
+        {ok, InvocationId} = hayata_agent:run(Agent, start),
+
+        await_status(Agent, waiting_for_input, 100),
+
+        Info = hayata_agent:get_info(Agent),
+        Intervention = maps:get(pending_intervention, Info),
+
+        ?assertEqual(waiting_for_input, maps:get(status, Info)),
+        ?assertEqual(approval, maps:get(node_id, Intervention)),
+        ?assertEqual(
+            #{
+                type => approval,
+                message => <<"Approve this operation">>,
+                amount => 100
+            },
+            maps:get(request, Intervention)
+        ),
+
+        {ok, Checkpoint} = hayata_task_store:get_invocation(
+            maps:get(id, Info),
+            InvocationId
+        ),
+
+        ?assertEqual(running, maps:get(status, Checkpoint)),
+        ?assertEqual(
+            waiting_for_input,
+            maps:get(execution_status, Checkpoint)
+        ),
+        ?assertEqual(
+            Intervention,
+            maps:get(pending_intervention, Checkpoint)
+        )
+    end).
+
+parallel_node_interruption_preserves_completed_results_test() ->
+    Parent = self(),
+
+    Config = #{
+        id => make_ref(),
+        state => #{},
+        nodes => #{
+            approval => fun(_Context) ->
+                Parent ! {approval_node_started, self()},
+                {interrupt, #{
+                    type => approval,
+                    message => <<"Approval required">>
+                }}
+            end,
+            independent_work => fun(_Context) ->
+                Parent ! {independent_node_started, self()},
+                receive
+                    continue ->
+                        Parent ! independent_node_completed,
+                        #{independent_result => completed}
+                end
+            end
+        },
+        decision_policy => fun(Context) ->
+            case maps:get(step, Context) of
+                0 ->
+                    {next, [approval, independent_work], undefined};
+                2 ->
+                    {finish, maps:get(parallel_results, Context)}
+            end
+        end,
+        max_steps => 3
+    },
+
+    with_agent(Config, fun(Agent) ->
+        {ok, _InvocationId} = hayata_agent:run(Agent, start),
+
+        %% Wait until both parallel nodes have started.
+        receive
+            {approval_node_started, _ApprovalPid} ->
+                ok
+        after 2000 ->
+            error(approval_node_start_timeout)
+        end,
+
+        IndependentNodePid = receive
+            {independent_node_started, Pid} ->
+                Pid
+        after 2000 ->
+            error(independent_node_start_timeout)
+        end,
+
+        %% The approval node interrupts the invocation.
+        await_status(Agent, waiting_for_input, 100),
+
+        Info = hayata_agent:get_info(Agent),
+
+        ?assertEqual(
+            waiting_for_input,
+            maps:get(status, Info)
+        ),
+
+        Intervention = maps:get(pending_intervention, Info),
+
+        ?assertEqual(
+            approval,
+            maps:get(node_id, Intervention)
+        ),
+
+        ?assertEqual(
+            #{
+                type => approval,
+                message => <<"Approval required">>
+            },
+            maps:get(request, Intervention)
+        ),
+
+        %% Allow the independent branch to finish.
+        IndependentNodePid ! continue,
+
+        receive
+            independent_node_completed ->
+                ok
+        after 2000 ->
+            error(independent_node_completion_timeout)
+        end,
+
+        %% Wait until the agent has persisted the independent result.
+        ActiveExecution = await_parallel_result(
+            Agent,
+            independent_work,
+            100
+        ),
+
+        ?assertEqual(
+            waiting_for_input,
+            maps:get(status, hayata_agent:get_info(Agent))
+        ),
+
+        Pending = maps:get(pending, ActiveExecution),
+        Results = maps:get(results, ActiveExecution),
+
+        %% The completed branch must no longer be pending.
+        ?assertNot(maps:is_key(independent_work, Pending)),
+
+        %% Its result must be preserved for the eventual fan-in.
+        ?assertEqual(
+            #{independent_result => completed},
+            maps:get(independent_work, Results)
+        ),
+
+        %% The intervention must remain pending.
+        ?assertEqual(
+            approval,
+            maps:get(
+                node_id,
+                maps:get(pending_intervention, hayata_agent:get_info(Agent))
+            )
+        )
+    end).
+
+restores_parallel_hitl_as_recovery_required_after_restart_test() ->
+    AgentId = make_ref(),
+    InvocationId = make_ref(),
+    ApprovalExecutionId = make_ref(),
+    IndependentExecutionId = make_ref(),
+
+    InterventionId = {InvocationId, 1, approval},
+
+    ApprovalNodeInput = #{
+        input => original_input,
+        progress => 1
+    },
+
+    Intervention = #{
+        intervention_id => InterventionId,
+        node_id => approval,
+        execution_id => ApprovalExecutionId,
+        node_input => ApprovalNodeInput,
+        request => #{
+            type => approval,
+            message => <<"Approval required">>
+        }
+    },
+
+    ActiveExecution = #{
+        type => parallel,
+        node_ids => [approval, independent_work],
+        node_input => ApprovalNodeInput,
+        node_inputs => #{
+            approval => ApprovalNodeInput,
+            independent_work => ApprovalNodeInput
+        },
+        pending => #{
+            independent_work => IndependentExecutionId
+        },
+        suspended => #{
+            approval => #{
+                execution_id => ApprovalExecutionId,
+                node_input => ApprovalNodeInput
+            }
+        },
+        results => #{}
+    },
+
+    Checkpoint = #{
+        agent_id => AgentId,
+        invocation_id => InvocationId,
+        input => original_input,
+        state => #{progress => 1},
+        current_step => 1,
+        active_execution => ActiveExecution,
+        parallel_results => undefined,
+        result => undefined,
+        last_error => undefined,
+        status => running,
+        execution_status => waiting_for_input,
+        pending_intervention => Intervention,
+        pending_interventions => #{
+            InterventionId => Intervention
+        }
+    },
+
+    Config = #{
+        id => AgentId,
+        state => #{},
+        nodes => #{
+            approval => fun(_Context) ->
+                error(approval_must_remain_suspended)
+            end,
+            independent_work => fun(_Context) ->
+                error(uncertain_execution_must_not_be_repeated)
+            end
+        },
+        decision_policy => fun(_Context) ->
+            {finish, unexpected}
+        end,
+        max_steps => 3
+    },
+
+    ok = hayata_task_store:ensure_started(),
+
+    {ok, created} = hayata_task_store:create_invocation(
+        AgentId,
+        Checkpoint
+    ),
+
+    {ok, execute} = hayata_task_store:claim_task(
+        {AgentId, independent_work, IndependentExecutionId, node_result},
+        #{}
+    ),
+
+    with_agent(Config, fun(Agent) ->
+        Info = hayata_agent:get_info(Agent),
+
+        ?assertEqual(
+            recovery_required,
+            maps:get(status, Info)
+        ),
+
+        ?assertEqual(
+            #{independent_work => task_execution_uncertain},
+            maps:get(recovery_tasks, Info)
+        ),
+
+        ?assertEqual(
+            {error, task_execution_uncertain},
+            hayata_agent:recover(Agent)
+        ),
+
+        UpdatedInfo = hayata_agent:get_info(Agent),
+
+        ?assertEqual(
+            recovery_required,
+            maps:get(status, UpdatedInfo)
+        ),
+
+        ?assertEqual(
+            #{InterventionId => Intervention},
+            maps:get(pending_interventions, UpdatedInfo)
+        ),
+
+        ?assertEqual(
+            {error, no_result},
+            hayata_agent:get_result(Agent)
+        )
+    end).
+
+parallel_nodes_support_multiple_pending_interventions_test() ->
+    Config = #{
+        id => make_ref(),
+        state => #{},
+        nodes => #{
+            first_approval => fun(Context) ->
+                case maps:get(hayata_intervention, Context, undefined) of
+                    undefined ->
+                        {interrupt, #{
+                            type => first_approval,
+                            message => <<"First approval required">>
+                        }};
+                    #{response := Response} ->
+                        #{first_approval => Response}
+                end
+            end,
+            second_approval => fun(Context) ->
+                case maps:get(hayata_intervention, Context, undefined) of
+                    undefined ->
+                        {interrupt, #{
+                            type => second_approval,
+                            message => <<"Second approval required">>
+                        }};
+                    #{response := Response} ->
+                        #{second_approval => Response}
+                end
+            end
+        },
+        decision_policy => fun(Context) ->
+            case maps:get(step, Context) of
+                0 ->
+                    {next, [first_approval, second_approval], undefined};
+                2 ->
+                    {finish, maps:get(parallel_results, Context)}
+            end
+        end,
+        max_steps => 3
+    },
+
+    with_agent(Config, fun(Agent) ->
+        {ok, _InvocationId} = hayata_agent:run(Agent, start),
+
+        Pending = await_pending_interventions(Agent, 2, 300),
+
+        ?assertEqual(2, map_size(Pending)),
+
+        [{FirstId, _FirstIntervention}] = [
+            {Id, Intervention}
+            || {Id, Intervention} <- maps:to_list(Pending),
+               maps:get(node_id, Intervention) =:= first_approval
+        ],
+
+        [{SecondId, _SecondIntervention}] = [
+            {Id, Intervention}
+            || {Id, Intervention} <- maps:to_list(Pending),
+               maps:get(node_id, Intervention) =:= second_approval
+        ],
+
+        ?assertEqual(
+            waiting_for_input,
+            maps:get(status, hayata_agent:get_info(Agent))
+        ),
+
+        {ok, FirstExecutionId} = hayata_agent:resume(
+            Agent,
+            FirstId,
+            approved
+        ),
+
+        ?assert(is_reference(FirstExecutionId)),
+
+        {ok, SecondExecutionId} = hayata_agent:resume(
+            Agent,
+            SecondId,
+            rejected
+        ),
+
+        ?assert(is_reference(SecondExecutionId)),
+
+        await_terminal_status(Agent, 300),
+
+        ?assertEqual(
+            #{},
+            maps:get(
+                pending_interventions,
+                hayata_agent:get_info(Agent)
+            )
+        ),
+
+        ?assertEqual(
+            {ok, [
+                #{first_approval => approved},
+                #{second_approval => rejected}
+            ]},
+            hayata_agent:get_result(Agent)
+        )
+    end).
+
 conversation_memory_test_config(Enabled) ->
     #{
         id => make_ref(),
@@ -5470,4 +5873,52 @@ collect_stream_events(InvocationId, Acc) ->
             lists:reverse(Acc)
     after 3000 ->
         error(stream_events_timeout)
+    end.
+
+await_parallel_result(_Agent, _NodeId, 0) ->
+    error(parallel_result_timeout);
+await_parallel_result(Agent, NodeId, Attempts) ->
+    Info = hayata_agent:get_info(Agent),
+    ActiveExecution = maps:get(active_execution, Info),
+
+    case ActiveExecution of
+        #{type := parallel, results := Results} ->
+            case maps:is_key(NodeId, Results) of
+                true ->
+                    ActiveExecution;
+                false ->
+                    timer:sleep(10),
+                    await_parallel_result(
+                        Agent,
+                        NodeId,
+                        Attempts - 1
+                    )
+            end;
+        _ ->
+            timer:sleep(10),
+            await_parallel_result(
+                Agent,
+                NodeId,
+                Attempts - 1
+            )
+    end.
+
+await_pending_interventions(_Agent, _Count, 0) ->
+    error(pending_interventions_timeout);
+await_pending_interventions(Agent, Count, Attempts) ->
+    Pending = maps:get(
+        pending_interventions,
+        hayata_agent:get_info(Agent)
+    ),
+
+    case map_size(Pending) of
+        Count ->
+            Pending;
+        _ ->
+            timer:sleep(10),
+            await_pending_interventions(
+                Agent,
+                Count,
+                Attempts - 1
+            )
     end.

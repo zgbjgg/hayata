@@ -124,6 +124,41 @@ defmodule Hayata.Agent do
   end
 
   @doc """
+  Returns the pending human interventions for an agent.
+
+  The returned map is keyed by intervention ID. Each value contains
+  the intervention metadata, including its node and request.
+  """
+  @spec pending_interventions(pid()) :: map() | {:error, term()}
+  def pending_interventions(agent_sup_pid) when is_pid(agent_sup_pid) do
+    case info(agent_sup_pid) do
+      %{pending_interventions: interventions} when is_map(interventions) ->
+        interventions
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  Resumes an agent invocation after a human intervention.
+
+  Returns the execution ID of the resumed node execution.
+  """
+  @spec resume(pid(), term(), term()) ::
+          {:ok, reference()} | {:error, term()}
+  def resume(agent_sup_pid, intervention_id, response)
+      when is_pid(agent_sup_pid) do
+    case coordinator(agent_sup_pid) do
+      {:ok, agent_pid} ->
+        :hayata_agent.resume(agent_pid, intervention_id, response)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
   Attempts to recover an invocation that requires recovery.
   """
   @spec recover(pid()) :: {:ok, reference()} | {:error, term()}
