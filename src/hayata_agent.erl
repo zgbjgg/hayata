@@ -48,7 +48,8 @@
     stream_sequence = 0,
     llm_config = undefined,
     conversation_memory = false,
-    rag_function = undefined
+    rag_function = undefined,
+    pending_intervention = undefined
 }).
 
 -type config() :: #{
@@ -159,6 +160,8 @@ init(Config) ->
 -spec handle_call(term(), gen_server:from(), #agent_state{}) ->
     {reply, term(), #agent_state{}} |
     {stop, term(), term(), #agent_state{}}.
+handle_call({run, _Input, _SubscriptionPid, _StreamEnabled}, _From, #agent_state{status = waiting_for_input} = State) ->
+    {reply, {error, intervention_pending}, State};
 handle_call({run, _Input, _SubscriptionPid, _StreamEnabled}, _From, #agent_state{status = running} = State) ->
     {reply, {error, already_running}, State};
 handle_call({run, _Input, _SubscriptionPid, _StreamEnabled}, _From, #agent_state{status = recovery_required} = State) ->
@@ -204,7 +207,8 @@ handle_call(get_info, _From, State) ->
         invocation_id => State#agent_state.invocation_id,
         active_execution => State#agent_state.active_execution,
         last_error => State#agent_state.last_error,
-        recovery_tasks => inspect_recovery_tasks(State)
+        recovery_tasks => inspect_recovery_tasks(State),
+        pending_intervention => State#agent_state.pending_intervention
     },
     {reply, Info, State};
 handle_call(get_result, _From, #agent_state{status = completed, result = Result} = State) ->
@@ -411,6 +415,33 @@ handle_info(
                 {error, Reason} ->
                     FailedState = fail_invocation(Reason, CompletedState),
                     _ = persist_invocation_checkpoint(FailedState),
+                    {noreply, FailedState}
+            end;
+        {interrupt, Intervention, UpdatedState} ->
+            WaitingState = cancel_invocation_timeout(UpdatedState),
+            case persist_invocation_checkpoint(WaitingState) of
+                ok ->
+                    telemetry:execute(
+                        [hayata, agent, human_intervention, required],
+                        #{},
+                        #{
+                            agent_id => WaitingState#agent_state.id,
+                            invocation_id => WaitingState#agent_state.invocation_id,
+                            intervention_id => maps:get(
+                                intervention_id,
+                                Intervention
+                            ),
+                            node_id => NodeId
+                        }
+                    ),
+                    EventState = emit_stream_event(
+                        WaitingState,
+                        human_intervention_required,
+                        Intervention
+                    ),
+                    {noreply, EventState};
+                {error, Reason} ->
+                    FailedState = fail_invocation(Reason, WaitingState),
                     {noreply, FailedState}
             end;
         {error, Reason, UpdatedState} ->
@@ -753,11 +784,14 @@ start_checkpointed_node_execution(NodePid, NodeId, ExecutionId, Task, PlannedSta
             {error, Error, FailedState}
     end.
 
--spec execute_node(function(), map()) -> {ok, map()} | {error, term()}.
+-spec execute_node(function(), map()) ->
+    {ok, map() | {interrupt, map()}} | {error, term()}.
 execute_node(NodeFun, NodeInput) ->
     try NodeFun(NodeInput) of
         UpdateMap when is_map(UpdateMap) ->
             {ok, UpdateMap};
+        {interrupt, Request} when is_map(Request) ->
+            {ok, {interrupt, Request}};
         Other ->
             {error, {invalid_node_result, Other}}
     catch
@@ -766,7 +800,9 @@ execute_node(NodeFun, NodeInput) ->
     end.
 
 -spec apply_node_result(map(), #agent_state{}) ->
-    {ok, #agent_state{}} | {error, term(), #agent_state{}}.
+    {ok, #agent_state{}} |
+    {interrupt, map(), #agent_state{}} |
+    {error, term(), #agent_state{}}.
 apply_node_result(FinalResult, State) ->
     case {
         maps:get(status, FinalResult, undefined),
@@ -775,6 +811,24 @@ apply_node_result(FinalResult, State) ->
     } of
         {completed, Errors, _Results} when map_size(Errors) > 0 ->
             {error, {node_execution_failed, Errors}, State};
+        {ok, {interrupt, Request}} when is_map(Request) ->
+            ActiveExecution = State#agent_state.active_execution,
+            InterventionId = {
+                State#agent_state.invocation_id,
+                State#agent_state.current_step
+            },
+            Intervention = #{
+                intervention_id => InterventionId,
+                node_id => maps:get(node_id, ActiveExecution),
+                execution_id => maps:get(execution_id, ActiveExecution),
+                node_input => maps:get(node_input, ActiveExecution),
+                request => Request
+            },
+            {interrupt, Intervention, State#agent_state{
+                status = waiting_for_input,
+                active_execution = undefined,
+                pending_intervention = Intervention
+            }};
         {completed, _Errors, Results} ->
             case maps:find(node_result, Results) of
                 {ok, {ok, Updates}} when is_map(Updates) ->
@@ -1255,7 +1309,9 @@ persist_invocation_checkpoint(State) ->
         parallel_results => State#agent_state.parallel_results,
         result => State#agent_state.result,
         last_error => State#agent_state.last_error,
-        status => checkpoint_status(State#agent_state.status)
+        status => checkpoint_status(State#agent_state.status),
+        execution_status => State#agent_state.status,
+        pending_intervention => State#agent_state.pending_intervention
     },
     case hayata_task_store:save_invocation(Checkpoint) of
         ok ->
@@ -1265,6 +1321,8 @@ persist_invocation_checkpoint(State) ->
     end.
 
 -spec checkpoint_status(term()) -> running | completed | failed.
+checkpoint_status(waiting_for_input) ->
+    running;
 checkpoint_status(running) ->
     running;
 checkpoint_status(recovery_required) ->
@@ -1329,7 +1387,21 @@ restore_invocation_state(State) ->
     ) of
         {ok, Checkpoint} ->
             State#agent_state{
-                status = recovery_required,
+                status = case maps:get(
+                    execution_status,
+                    Checkpoint,
+                    recovery_required
+                ) of
+                    waiting_for_input ->
+                        waiting_for_input;
+                    _ ->
+                        recovery_required
+                end,
+                pending_intervention = maps:get(
+                    pending_intervention,
+                    Checkpoint,
+                    undefined
+                ),
                 state = maps:get(
                     state,
                     Checkpoint,
