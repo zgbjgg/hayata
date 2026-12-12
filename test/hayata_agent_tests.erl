@@ -5350,6 +5350,184 @@ rag_works_without_llm_configuration_test() ->
         )
     end).
 
+node_interruption_persists_checkpoint_test() ->
+    Config = #{
+        id => make_ref(),
+        state => #{amount => 100},
+        nodes => #{
+            approval => fun(_State) ->
+                {interrupt, #{
+                    type => approval,
+                    message => <<"Approve this operation">>,
+                    amount => 100
+                }}
+            end
+        },
+        decision_policy => fun(Context) ->
+            case maps:get(step, Context) of
+                0 -> {next, approval, undefined};
+                1 -> {finish, maps:get(state, Context)}
+            end
+        end,
+        max_steps => 3
+    },
+
+    with_agent(Config, fun(Agent) ->
+        {ok, InvocationId} = hayata_agent:run(Agent, start),
+
+        await_status(Agent, waiting_for_input, 100),
+
+        Info = hayata_agent:get_info(Agent),
+        Intervention = maps:get(pending_intervention, Info),
+
+        ?assertEqual(waiting_for_input, maps:get(status, Info)),
+        ?assertEqual(approval, maps:get(node_id, Intervention)),
+        ?assertEqual(
+            #{
+                type => approval,
+                message => <<"Approve this operation">>,
+                amount => 100
+            },
+            maps:get(request, Intervention)
+        ),
+
+        {ok, Checkpoint} = hayata_task_store:get_invocation(
+            maps:get(id, Info),
+            InvocationId
+        ),
+
+        ?assertEqual(running, maps:get(status, Checkpoint)),
+        ?assertEqual(
+            waiting_for_input,
+            maps:get(execution_status, Checkpoint)
+        ),
+        ?assertEqual(
+            Intervention,
+            maps:get(pending_intervention, Checkpoint)
+        )
+    end).
+
+parallel_node_interruption_preserves_completed_results_test() ->
+    Parent = self(),
+
+    Config = #{
+        id => make_ref(),
+        state => #{},
+        nodes => #{
+            approval => fun(_Context) ->
+                Parent ! {approval_node_started, self()},
+                {interrupt, #{
+                    type => approval,
+                    message => <<"Approval required">>
+                }}
+            end,
+            independent_work => fun(_Context) ->
+                Parent ! {independent_node_started, self()},
+                receive
+                    continue ->
+                        Parent ! independent_node_completed,
+                        #{independent_result => completed}
+                end
+            end
+        },
+        decision_policy => fun(Context) ->
+            case maps:get(step, Context) of
+                0 ->
+                    {next, [approval, independent_work], undefined};
+                2 ->
+                    {finish, maps:get(parallel_results, Context)}
+            end
+        end,
+        max_steps => 3
+    },
+
+    with_agent(Config, fun(Agent) ->
+        {ok, _InvocationId} = hayata_agent:run(Agent, start),
+
+        %% Wait until both parallel nodes have started.
+        receive
+            {approval_node_started, _ApprovalPid} ->
+                ok
+        after 2000 ->
+            error(approval_node_start_timeout)
+        end,
+
+        IndependentNodePid = receive
+            {independent_node_started, Pid} ->
+                Pid
+        after 2000 ->
+            error(independent_node_start_timeout)
+        end,
+
+        %% The approval node interrupts the invocation.
+        await_status(Agent, waiting_for_input, 100),
+
+        Info = hayata_agent:get_info(Agent),
+
+        ?assertEqual(
+            waiting_for_input,
+            maps:get(status, Info)
+        ),
+
+        Intervention = maps:get(pending_intervention, Info),
+
+        ?assertEqual(
+            approval,
+            maps:get(node_id, Intervention)
+        ),
+
+        ?assertEqual(
+            #{
+                type => approval,
+                message => <<"Approval required">>
+            },
+            maps:get(request, Intervention)
+        ),
+
+        %% Allow the independent branch to finish.
+        IndependentNodePid ! continue,
+
+        receive
+            independent_node_completed ->
+                ok
+        after 2000 ->
+            error(independent_node_completion_timeout)
+        end,
+
+        %% Wait until the agent has persisted the independent result.
+        ActiveExecution = await_parallel_result(
+            Agent,
+            independent_work,
+            100
+        ),
+
+        ?assertEqual(
+            waiting_for_input,
+            maps:get(status, hayata_agent:get_info(Agent))
+        ),
+
+        Pending = maps:get(pending, ActiveExecution),
+        Results = maps:get(results, ActiveExecution),
+
+        %% The completed branch must no longer be pending.
+        ?assertNot(maps:is_key(independent_work, Pending)),
+
+        %% Its result must be preserved for the eventual fan-in.
+        ?assertEqual(
+            #{independent_result => completed},
+            maps:get(independent_work, Results)
+        ),
+
+        %% The intervention must remain pending.
+        ?assertEqual(
+            approval,
+            maps:get(
+                node_id,
+                maps:get(pending_intervention, hayata_agent:get_info(Agent))
+            )
+        )
+    end).
+
 conversation_memory_test_config(Enabled) ->
     #{
         id => make_ref(),
@@ -5470,4 +5648,32 @@ collect_stream_events(InvocationId, Acc) ->
             lists:reverse(Acc)
     after 3000 ->
         error(stream_events_timeout)
+    end.
+
+await_parallel_result(_Agent, _NodeId, 0) ->
+    error(parallel_result_timeout);
+await_parallel_result(Agent, NodeId, Attempts) ->
+    Info = hayata_agent:get_info(Agent),
+    ActiveExecution = maps:get(active_execution, Info),
+
+    case ActiveExecution of
+        #{type := parallel, results := Results} ->
+            case maps:is_key(NodeId, Results) of
+                true ->
+                    ActiveExecution;
+                false ->
+                    timer:sleep(10),
+                    await_parallel_result(
+                        Agent,
+                        NodeId,
+                        Attempts - 1
+                    )
+            end;
+        _ ->
+            timer:sleep(10),
+            await_parallel_result(
+                Agent,
+                NodeId,
+                Attempts - 1
+            )
     end.

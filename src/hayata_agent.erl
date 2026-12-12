@@ -813,7 +813,7 @@ apply_node_result(FinalResult, State) ->
             {error, {node_execution_failed, Errors}, State};
         {completed, _Errors, Results} ->
             case maps:find(node_result, Results) of
-                {ok, {interrupt, Request}} when is_map(Request) ->
+                {ok, {ok, {interrupt, Request}}} when is_map(Request) ->
                     ActiveExecution = State#agent_state.active_execution,
                     InterventionId = {
                         State#agent_state.invocation_id,
