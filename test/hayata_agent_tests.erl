@@ -5528,6 +5528,231 @@ parallel_node_interruption_preserves_completed_results_test() ->
         )
     end).
 
+restores_parallel_hitl_as_recovery_required_after_restart_test() ->
+    AgentId = make_ref(),
+    InvocationId = make_ref(),
+    ApprovalExecutionId = make_ref(),
+    IndependentExecutionId = make_ref(),
+
+    InterventionId = {InvocationId, 1, approval},
+
+    ApprovalNodeInput = #{
+        input => original_input,
+        progress => 1
+    },
+
+    Intervention = #{
+        intervention_id => InterventionId,
+        node_id => approval,
+        execution_id => ApprovalExecutionId,
+        node_input => ApprovalNodeInput,
+        request => #{
+            type => approval,
+            message => <<"Approval required">>
+        }
+    },
+
+    ActiveExecution = #{
+        type => parallel,
+        node_ids => [approval, independent_work],
+        node_input => ApprovalNodeInput,
+        node_inputs => #{
+            approval => ApprovalNodeInput,
+            independent_work => ApprovalNodeInput
+        },
+        pending => #{
+            independent_work => IndependentExecutionId
+        },
+        suspended => #{
+            approval => #{
+                execution_id => ApprovalExecutionId,
+                node_input => ApprovalNodeInput
+            }
+        },
+        results => #{}
+    },
+
+    Checkpoint = #{
+        agent_id => AgentId,
+        invocation_id => InvocationId,
+        input => original_input,
+        state => #{progress => 1},
+        current_step => 1,
+        active_execution => ActiveExecution,
+        parallel_results => undefined,
+        result => undefined,
+        last_error => undefined,
+        status => running,
+        execution_status => waiting_for_input,
+        pending_intervention => Intervention,
+        pending_interventions => #{
+            InterventionId => Intervention
+        }
+    },
+
+    Config = #{
+        id => AgentId,
+        state => #{},
+        nodes => #{
+            approval => fun(_Context) ->
+                error(approval_must_remain_suspended)
+            end,
+            independent_work => fun(_Context) ->
+                error(uncertain_execution_must_not_be_repeated)
+            end
+        },
+        decision_policy => fun(_Context) ->
+            {finish, unexpected}
+        end,
+        max_steps => 3
+    },
+
+    ok = hayata_task_store:ensure_started(),
+
+    {ok, created} = hayata_task_store:create_invocation(
+        AgentId,
+        Checkpoint
+    ),
+
+    {ok, execute} = hayata_task_store:claim_task(
+        {AgentId, independent_work, IndependentExecutionId, node_result},
+        #{}
+    ),
+
+    with_agent(Config, fun(Agent) ->
+        Info = hayata_agent:get_info(Agent),
+
+        ?assertEqual(
+            recovery_required,
+            maps:get(status, Info)
+        ),
+
+        ?assertEqual(
+            #{independent_work => task_execution_uncertain},
+            maps:get(recovery_tasks, Info)
+        ),
+
+        ?assertEqual(
+            {error, task_execution_uncertain},
+            hayata_agent:recover(Agent)
+        ),
+
+        UpdatedInfo = hayata_agent:get_info(Agent),
+
+        ?assertEqual(
+            recovery_required,
+            maps:get(status, UpdatedInfo)
+        ),
+
+        ?assertEqual(
+            #{InterventionId => Intervention},
+            maps:get(pending_interventions, UpdatedInfo)
+        ),
+
+        ?assertEqual(
+            {error, no_result},
+            hayata_agent:get_result(Agent)
+        )
+    end).
+
+parallel_nodes_support_multiple_pending_interventions_test() ->
+    Config = #{
+        id => make_ref(),
+        state => #{},
+        nodes => #{
+            first_approval => fun(Context) ->
+                case maps:get(hayata_intervention, Context, undefined) of
+                    undefined ->
+                        {interrupt, #{
+                            type => first_approval,
+                            message => <<"First approval required">>
+                        }};
+                    #{response := Response} ->
+                        #{first_approval => Response}
+                end
+            end,
+            second_approval => fun(Context) ->
+                case maps:get(hayata_intervention, Context, undefined) of
+                    undefined ->
+                        {interrupt, #{
+                            type => second_approval,
+                            message => <<"Second approval required">>
+                        }};
+                    #{response := Response} ->
+                        #{second_approval => Response}
+                end
+            end
+        },
+        decision_policy => fun(Context) ->
+            case maps:get(step, Context) of
+                0 ->
+                    {next, [first_approval, second_approval], undefined};
+                2 ->
+                    {finish, maps:get(parallel_results, Context)}
+            end
+        end,
+        max_steps => 3
+    },
+
+    with_agent(Config, fun(Agent) ->
+        {ok, _InvocationId} = hayata_agent:run(Agent, start),
+
+        Pending = await_pending_interventions(Agent, 2, 300),
+
+        ?assertEqual(2, map_size(Pending)),
+
+        [{FirstId, _FirstIntervention}] = [
+            {Id, Intervention}
+            || {Id, Intervention} <- maps:to_list(Pending),
+               maps:get(node_id, Intervention) =:= first_approval
+        ],
+
+        [{SecondId, _SecondIntervention}] = [
+            {Id, Intervention}
+            || {Id, Intervention} <- maps:to_list(Pending),
+               maps:get(node_id, Intervention) =:= second_approval
+        ],
+
+        ?assertEqual(
+            waiting_for_input,
+            maps:get(status, hayata_agent:get_info(Agent))
+        ),
+
+        {ok, FirstExecutionId} = hayata_agent:resume(
+            Agent,
+            FirstId,
+            approved
+        ),
+
+        ?assert(is_reference(FirstExecutionId)),
+
+        {ok, SecondExecutionId} = hayata_agent:resume(
+            Agent,
+            SecondId,
+            rejected
+        ),
+
+        ?assert(is_reference(SecondExecutionId)),
+
+        await_terminal_status(Agent, 300),
+
+        ?assertEqual(
+            #{},
+            maps:get(
+                pending_interventions,
+                hayata_agent:get_info(Agent)
+            )
+        ),
+
+        ?assertEqual(
+            {ok, [
+                #{first_approval => approved},
+                #{second_approval => rejected}
+            ]},
+            hayata_agent:get_result(Agent)
+        )
+    end).
+
 conversation_memory_test_config(Enabled) ->
     #{
         id => make_ref(),
@@ -5674,6 +5899,26 @@ await_parallel_result(Agent, NodeId, Attempts) ->
             await_parallel_result(
                 Agent,
                 NodeId,
+                Attempts - 1
+            )
+    end.
+
+await_pending_interventions(_Agent, _Count, 0) ->
+    error(pending_interventions_timeout);
+await_pending_interventions(Agent, Count, Attempts) ->
+    Pending = maps:get(
+        pending_interventions,
+        hayata_agent:get_info(Agent)
+    ),
+
+    case map_size(Pending) of
+        Count ->
+            Pending;
+        _ ->
+            timer:sleep(10),
+            await_pending_interventions(
+                Agent,
+                Count,
                 Attempts - 1
             )
     end.

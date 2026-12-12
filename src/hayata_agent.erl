@@ -1814,16 +1814,7 @@ restore_invocation_state(State) ->
     ) of
         {ok, Checkpoint} ->
             State#agent_state{
-                status = case maps:get(
-                    execution_status,
-                    Checkpoint,
-                    recovery_required
-                ) of
-                    waiting_for_input ->
-                        waiting_for_input;
-                    _ ->
-                        recovery_required
-                end,
+                status = restored_invocation_status(Checkpoint),
                 pending_intervention = maps:get(
                     pending_intervention,
                     Checkpoint,
@@ -1866,6 +1857,24 @@ restore_invocation_state(State) ->
             State;
         {error, _Reason} ->
             State
+    end.
+
+-spec restored_invocation_status(map()) ->
+    waiting_for_input | recovery_required.
+restored_invocation_status(Checkpoint) ->
+    case {
+        maps:get(execution_status, Checkpoint, recovery_required),
+        maps:get(active_execution, Checkpoint, undefined)
+    } of
+        {
+            waiting_for_input,
+            #{type := parallel, pending := Pending}
+        } when is_map(Pending), map_size(Pending) > 0 ->
+            recovery_required;
+        {waiting_for_input, _ActiveExecution} ->
+            waiting_for_input;
+        _ ->
+            recovery_required
     end.
 
 -spec inspect_recovery_tasks(#agent_state{}) -> map().
