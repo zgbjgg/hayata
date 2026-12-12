@@ -10,7 +10,8 @@
     get_info/1,
     get_result/1,
     stop/1,
-    recover/1
+    recover/1,
+    resume/3
 ]).
 
 -export([
@@ -49,7 +50,8 @@
     llm_config = undefined,
     conversation_memory = false,
     rag_function = undefined,
-    pending_intervention = undefined
+    pending_intervention = undefined,
+    pending_interventions = #{}
 }).
 
 -type config() :: #{
@@ -122,6 +124,12 @@ stop(Agent) ->
 recover(Agent) ->
     gen_server:call(Agent, recover, 5000).
 
+%% @doc Resumes an invocation after a human intervention.
+-spec resume(gen_server:server_ref(), term(), term()) ->
+    {ok, reference()} | {error, term()}.
+resume(Agent, InterventionId, Response) ->
+    gen_server:call(Agent, {resume, InterventionId, Response}, 5000).
+
 %% Internal function (not documented).
 -spec init(config()) -> {ok, #agent_state{}} | {stop, term()}.
 init(Config) ->
@@ -160,7 +168,12 @@ init(Config) ->
 -spec handle_call(term(), gen_server:from(), #agent_state{}) ->
     {reply, term(), #agent_state{}} |
     {stop, term(), term(), #agent_state{}}.
-handle_call({run, _Input, _SubscriptionPid, _StreamEnabled}, _From, #agent_state{status = waiting_for_input} = State) ->
+handle_call({run, _Input, _SubscriptionPid, _StreamEnabled}, _From,
+    #agent_state{status = waiting_for_input} = State) ->
+    {reply, {error, intervention_pending}, State};
+handle_call({run, _Input, _SubscriptionPid, _StreamEnabled}, _From,
+    #agent_state{pending_interventions = Pending} = State)
+        when map_size(Pending) > 0 ->
     {reply, {error, intervention_pending}, State};
 handle_call({run, _Input, _SubscriptionPid, _StreamEnabled}, _From, #agent_state{status = running} = State) ->
     {reply, {error, already_running}, State};
@@ -184,6 +197,8 @@ handle_call({run, Input, SubscriptionPid, StreamEnabled}, _From, State) ->
                 timeout_ref = undefined,
                 invocation_start_time = InvocationStartTime,
                 parallel_results = undefined,
+                pending_intervention = undefined,
+                pending_interventions = #{},
                 stream_enabled = StreamEnabled,
                 stream_sequence = 0
             },
@@ -196,6 +211,8 @@ handle_call({run, Input, SubscriptionPid, StreamEnabled}, _From, State) ->
         {error, Reason} ->
             {reply, {error, Reason}, State}
     end;
+handle_call({resume, InterventionId, Response}, _From, State) ->
+    resume_intervention(InterventionId, Response, State);
 handle_call(get_state, _From, State) ->
     {reply, State#agent_state.state, State};
 handle_call(get_info, _From, State) ->
@@ -208,7 +225,8 @@ handle_call(get_info, _From, State) ->
         active_execution => State#agent_state.active_execution,
         last_error => State#agent_state.last_error,
         recovery_tasks => inspect_recovery_tasks(State),
-        pending_intervention => State#agent_state.pending_intervention
+        pending_intervention => State#agent_state.pending_intervention,
+        pending_interventions => State#agent_state.pending_interventions
     },
     {reply, Info, State};
 handle_call(get_result, _From, #agent_state{status = completed, result = Result} = State) ->
@@ -376,14 +394,16 @@ handle_info(
                     );
                 {interrupt, Request} ->
                     Remaining = maps:remove(NodeId, Pending),
+                    BranchNodeInput = maps:get(
+                        NodeId,
+                        maps:get(node_inputs, Transition, #{}),
+                        maps:get(node_input, Transition)
+                    ),
                     Suspended = maps:put(
                         NodeId,
                         #{
                             execution_id => ExecutionId,
-                            node_input => maps:get(
-                                node_input,
-                                Transition
-                            )
+                            node_input => BranchNodeInput
                         },
                         maps:get(suspended, Transition, #{})
                     ),
@@ -400,19 +420,32 @@ handle_info(
                         intervention_id => InterventionId,
                         node_id => NodeId,
                         execution_id => ExecutionId,
-                        node_input => maps:get(
-                            node_input,
-                            Transition
-                        ),
+                        node_input => BranchNodeInput,
                         request => Request
                     },
-                    WaitingState = cancel_invocation_timeout(
-                        State#agent_state{
-                            status = waiting_for_input,
-                            active_execution = UpdatedTransition,
-                            pending_intervention = Intervention
-                        }
+                    PendingInterventions = maps:put(
+                        InterventionId,
+                        Intervention,
+                        State#agent_state.pending_interventions
                     ),
+                    WaitingStatus = case map_size(Remaining) of
+                        0 -> waiting_for_input;
+                        _ -> running
+                    end,
+                    WaitingBase = State#agent_state{
+                        status = WaitingStatus,
+                        active_execution = UpdatedTransition,
+                        pending_intervention = first_pending_intervention(
+                            PendingInterventions
+                        ),
+                        pending_interventions = PendingInterventions
+                    },
+                    WaitingState = case WaitingStatus of
+                        waiting_for_input ->
+                            cancel_invocation_timeout(WaitingBase);
+                        running ->
+                            WaitingBase
+                    end,
                     case persist_invocation_checkpoint(WaitingState) of
                         ok ->
                             telemetry:execute(
@@ -895,10 +928,16 @@ apply_node_result(FinalResult, State) ->
                         node_input => maps:get(node_input, ActiveExecution),
                         request => Request
                     },
+                    PendingInterventions = maps:put(
+                        InterventionId,
+                        Intervention,
+                        State#agent_state.pending_interventions
+                    ),
                     {interrupt, Intervention, State#agent_state{
                         status = waiting_for_input,
                         active_execution = undefined,
-                        pending_intervention = Intervention
+                        pending_intervention = Intervention,
+                        pending_interventions = PendingInterventions
                     }};
                 {ok, {ok, Updates}} when is_map(Updates) ->
                     NewContext = maps:merge(State#agent_state.state, Updates),
@@ -1303,7 +1342,8 @@ create_invocation_checkpoint(State) ->
         parallel_results => State#agent_state.parallel_results,
         result => State#agent_state.result,
         last_error => State#agent_state.last_error,
-        status => running
+        status => running,
+        pending_interventions => State#agent_state.pending_interventions
     },
     case hayata_task_store:create_invocation(
         State#agent_state.id,
@@ -1382,7 +1422,8 @@ persist_invocation_checkpoint(State) ->
         last_error => State#agent_state.last_error,
         status => checkpoint_status(State#agent_state.status),
         execution_status => State#agent_state.status,
-        pending_intervention => State#agent_state.pending_intervention
+        pending_intervention => State#agent_state.pending_intervention,
+        pending_interventions => State#agent_state.pending_interventions
     },
     case hayata_task_store:save_invocation(Checkpoint) of
         ok ->
@@ -1405,6 +1446,279 @@ checkpoint_status({error, _Reason}) ->
 checkpoint_status(_Status) ->
     failed.
 
+-spec legacy_pending_interventions(map()) -> map().
+legacy_pending_interventions(Checkpoint) ->
+    case maps:get(pending_intervention, Checkpoint, undefined) of
+        undefined -> #{};
+        Intervention ->
+            case maps:find(intervention_id, Intervention) of
+                {ok, InterventionId} -> #{InterventionId => Intervention};
+                error -> #{}
+            end
+    end.
+
+-spec resume_intervention(term(), term(), #agent_state{}) ->
+    {reply, term(), #agent_state{}}.
+resume_intervention(InterventionId, Response,
+    #agent_state{status = Status, pending_interventions = Pending} = State)
+        when Status =:= waiting_for_input; Status =:= running ->
+    case maps:find(InterventionId, Pending) of
+        error ->
+            {reply, {error, intervention_not_found}, State};
+        {ok, Intervention} ->
+            case intervention_belongs_to_invocation(
+                InterventionId,
+                State#agent_state.invocation_id
+            ) of
+                true ->
+                    resume_pending_intervention(
+                        InterventionId,
+                        Intervention,
+                        Response,
+                        State
+                    );
+                false ->
+                    {reply, {error, intervention_not_found}, State}
+            end
+    end;
+resume_intervention(_InterventionId, _Response,
+    #agent_state{status = Status} = State) ->
+    case Status of
+        waiting_for_input -> {reply, {error, no_pending_intervention}, State};
+        _ -> {reply, {error, no_pending_intervention}, State}
+    end.
+
+-spec intervention_belongs_to_invocation(term(), term()) -> boolean().
+intervention_belongs_to_invocation({InvocationId, _Step}, InvocationId) ->
+    true;
+intervention_belongs_to_invocation({InvocationId, _Step, _NodeId}, InvocationId) ->
+    true;
+intervention_belongs_to_invocation(_InterventionId, _InvocationId) ->
+    false.
+
+-spec resume_pending_intervention(term(), map(), term(), #agent_state{}) ->
+    {reply, term(), #agent_state{}}.
+resume_pending_intervention(InterventionId, Intervention, Response, State) ->
+    NodeId = maps:get(node_id, Intervention),
+    ExecutionId = make_ref(),
+    NodeInput = maps:put(
+        hayata_intervention,
+        #{
+            intervention_id => InterventionId,
+            node_id => NodeId,
+            request => maps:get(request, Intervention),
+            response => Response
+        },
+        maps:get(node_input, Intervention)
+    ),
+    RemainingInterventions = maps:remove(
+        InterventionId,
+        State#agent_state.pending_interventions
+    ),
+    LegacyIntervention = first_pending_intervention(RemainingInterventions),
+    case State#agent_state.active_execution of
+        #{type := parallel} = Transition ->
+            resume_parallel_intervention(
+                NodeId,
+                ExecutionId,
+                NodeInput,
+                Transition,
+                RemainingInterventions,
+                LegacyIntervention,
+                State
+            );
+        _ ->
+            resume_sequential_intervention(
+                NodeId,
+                ExecutionId,
+                NodeInput,
+                RemainingInterventions,
+                LegacyIntervention,
+                State
+            )
+    end.
+
+-spec first_pending_intervention(map()) -> map() | undefined.
+first_pending_intervention(Pending) ->
+    case maps:values(Pending) of
+        [Intervention | _] -> Intervention;
+        [] -> undefined
+    end.
+
+-spec resume_sequential_intervention(
+    atom(), reference(), map(), map(), map() | undefined, #agent_state{}
+) -> {reply, term(), #agent_state{}}.
+resume_sequential_intervention(
+    NodeId, ExecutionId, NodeInput, Pending, Legacy, State
+) ->
+    case {
+        maps:find(NodeId, State#agent_state.nodes),
+        hayata_node:whereis(State#agent_state.id, NodeId)
+    } of
+        {{ok, NodeFun}, NodePid} when is_pid(NodePid) ->
+            Context = node_execution_context(
+                NodeInput, NodeId, ExecutionId, State
+            ),
+            Task = fun(_Context) -> execute_node(NodeFun, Context) end,
+            PlannedState = State#agent_state{
+                status = running,
+                active_execution = #{
+                    node_id => NodeId,
+                    execution_id => ExecutionId,
+                    node_input => NodeInput
+                },
+                pending_interventions = Pending,
+                pending_intervention = Legacy,
+                timeout_ref = undefined
+            },
+            resume_checkpointed_node(
+                NodePid, NodeId, ExecutionId, Task, PlannedState, State
+            );
+        {error, _} ->
+            {reply, {error, {unknown_node, NodeId}}, State};
+        {{ok, _}, undefined} ->
+            {reply, {error, {node_not_running, NodeId}}, State}
+    end.
+
+-spec resume_checkpointed_node(
+    pid(), atom(), reference(), function(), #agent_state{}, #agent_state{}
+) -> {reply, term(), #agent_state{}}.
+resume_checkpointed_node(NodePid, NodeId, ExecutionId, Task, Planned, Original) ->
+    case persist_invocation_checkpoint(Planned) of
+        ok ->
+            case hayata_node:start_execution(
+                NodePid, ExecutionId, [{node_result, Task}],
+                Planned#agent_state.execution_timeout, isolated, self()
+            ) of
+                {ok, ExecutionId} ->
+                    Timed = arm_invocation_timeout(Planned),
+                    Resolved = notify_intervention_resolved(
+                        Timed,
+                        maps:get(hayata_intervention, maps:get(node_input,
+                            Planned#agent_state.active_execution))
+                    ),
+                    Started = emit_stream_event(Resolved, node_started, #{
+                        node_id => NodeId, execution_id => ExecutionId
+                    }),
+                    _ = persist_invocation_checkpoint(Started),
+                    {reply, {ok, ExecutionId}, Started};
+                {error, Reason} ->
+                    rollback_resume_checkpoint(
+                        {node_execution_start_failed, NodeId, Reason},
+                        Original
+                    )
+            end;
+        {error, Reason} ->
+            {reply, {error, Reason}, Original}
+    end.
+
+-spec resume_parallel_intervention(
+    atom(), reference(), map(), map(), map(), map() | undefined, #agent_state{}
+) -> {reply, term(), #agent_state{}}.
+resume_parallel_intervention(
+    NodeId, ExecutionId, NodeInput, Transition, PendingInterventions, Legacy, State
+) ->
+    case {
+        maps:find(NodeId, State#agent_state.nodes),
+        hayata_node:whereis(State#agent_state.id, NodeId)
+    } of
+        {{ok, NodeFun}, NodePid} when is_pid(NodePid) ->
+            Suspended = maps:remove(NodeId, maps:get(suspended, Transition, #{})),
+            Pending = maps:put(NodeId, ExecutionId, maps:get(pending, Transition)),
+            NodeInputs = maps:put(
+                NodeId,
+                NodeInput,
+                maps:get(node_inputs, Transition, #{})
+            ),
+            UpdatedTransition = Transition#{
+                pending => Pending,
+                suspended => Suspended,
+                node_inputs => NodeInputs
+            },
+            Context = node_execution_context(NodeInput, NodeId, ExecutionId, State),
+            Task = fun(_Context) -> execute_node(NodeFun, Context) end,
+            Planned = State#agent_state{
+                status = running,
+                active_execution = UpdatedTransition,
+                pending_interventions = PendingInterventions,
+                pending_intervention = Legacy
+            },
+            case persist_invocation_checkpoint(Planned) of
+                ok ->
+                    StartExecution = Planned#agent_state.execution_starter,
+                    case StartExecution(
+                        NodePid, ExecutionId, [{node_result, Task}],
+                        Planned#agent_state.execution_timeout, parallel, self()
+                    ) of
+                        {ok, ExecutionId} ->
+                            Timed = arm_invocation_timeout(Planned),
+                            Resolved = notify_intervention_resolved(
+                                Timed,
+                                maps:get(hayata_intervention, NodeInput)
+                            ),
+                            Started = emit_stream_event(Resolved, node_started, #{
+                                node_id => NodeId, execution_id => ExecutionId
+                            }),
+                            _ = persist_invocation_checkpoint(Started),
+                            {reply, {ok, ExecutionId}, Started};
+                        {error, Reason} ->
+                            rollback_resume_checkpoint(
+                                {node_execution_start_failed, NodeId, Reason},
+                                State
+                            )
+                    end;
+                {error, Reason} ->
+                    {reply, {error, Reason}, State}
+            end;
+        {error, _} ->
+            {reply, {error, {unknown_node, NodeId}}, State};
+        {{ok, _}, undefined} ->
+            {reply, {error, {node_not_running, NodeId}}, State}
+    end.
+
+-spec notify_intervention_resolved(#agent_state{}, map()) -> #agent_state{}.
+notify_intervention_resolved(State, Intervention) ->
+    InterventionId = maps:get(intervention_id, Intervention),
+    NodeId = maps:get(node_id, State#agent_state.active_execution,
+        maps:get(node_id, Intervention, undefined)),
+    telemetry:execute(
+        [hayata, agent, human_intervention, resolved],
+        #{},
+        #{
+            agent_id => State#agent_state.id,
+            invocation_id => State#agent_state.invocation_id,
+            intervention_id => InterventionId,
+            node_id => NodeId
+        }
+    ),
+    emit_stream_event(
+        State,
+        human_intervention_resolved,
+        Intervention#{node_id => NodeId}
+    ).
+
+-spec arm_invocation_timeout(#agent_state{}) -> #agent_state{}.
+arm_invocation_timeout(#agent_state{timeout_ref = TimeoutRef} = State)
+        when is_reference(TimeoutRef) ->
+    State;
+arm_invocation_timeout(State) ->
+    TimeoutRef = erlang:send_after(
+        State#agent_state.execution_timeout,
+        self(),
+        {invocation_timeout, State#agent_state.invocation_id}
+    ),
+    State#agent_state{timeout_ref = TimeoutRef}.
+
+-spec rollback_resume_checkpoint(term(), #agent_state{}) ->
+    {reply, term(), #agent_state{}}.
+rollback_resume_checkpoint(Reason, OriginalState) ->
+    case persist_invocation_checkpoint(OriginalState) of
+        ok -> {reply, {error, Reason}, OriginalState};
+        {error, PersistReason} ->
+            {reply, {error, {resume_failed_checkpoint_rollback_failed,
+                Reason, PersistReason}}, OriginalState}
+    end.
+
 -spec persist_parallel_result(
     map(),
     map(),
@@ -1422,9 +1736,10 @@ persist_parallel_result(
     Suspended = maps:get(suspended, UpdatedTransition, #{}),
     case {
         map_size(Remaining),
-        map_size(Suspended)
+        map_size(Suspended),
+        map_size(State#agent_state.pending_interventions)
     } of
-        {0, 0} ->
+        {0, 0, 0} ->
             OrderedResults = [
                 maps:get(ResultNodeId, Results)
              || ResultNodeId <- maps:get(node_ids, Transition)
@@ -1451,9 +1766,28 @@ persist_parallel_result(
                     {noreply, FailedState}
             end;
         _ ->
-            UpdatedState = State#agent_state{
+            NextStatus = case {
+                map_size(Remaining),
+                map_size(Suspended),
+                map_size(State#agent_state.pending_interventions)
+            } of
+                {0, SuspendedCount, _} when SuspendedCount > 0 ->
+                    waiting_for_input;
+                {0, 0, PendingCount} when PendingCount > 0 ->
+                    waiting_for_input;
+                _ ->
+                    running
+            end,
+            UpdatedState0 = State#agent_state{
+                status = NextStatus,
                 active_execution = UpdatedTransition
             },
+            UpdatedState = case NextStatus of
+                waiting_for_input ->
+                    cancel_invocation_timeout(UpdatedState0);
+                running ->
+                    UpdatedState0
+            end,
             case persist_invocation_checkpoint(UpdatedState) of
                 ok ->
                     {noreply, UpdatedState};
@@ -1488,6 +1822,11 @@ restore_invocation_state(State) ->
                     pending_intervention,
                     Checkpoint,
                     undefined
+                ),
+                pending_interventions = maps:get(
+                    pending_interventions,
+                    Checkpoint,
+                    legacy_pending_interventions(Checkpoint)
                 ),
                 state = maps:get(
                     state,
@@ -1778,8 +2117,19 @@ merge_completed_parallel_tasks([{_NodeId, not_started} | Rest], Pending, Results
     {reply, term(), #agent_state{}}.
 recover_parallel_remaining(Transition, State) ->
     Pending = maps:get(pending, Transition),
-    case map_size(Pending) of
-        0 ->
+    case {map_size(Pending), map_size(maps:get(suspended, Transition, #{}))} of
+        {0, SuspendedCount} when SuspendedCount > 0 ->
+            WaitingState = State#agent_state{
+                status = waiting_for_input,
+                active_execution = Transition,
+                invocation_start_time = erlang:monotonic_time(),
+                timeout_ref = undefined
+            },
+            case persist_invocation_checkpoint(WaitingState) of
+                ok -> {reply, {ok, waiting_for_input}, WaitingState};
+                {error, Reason} -> {reply, {error, Reason}, State}
+            end;
+        {0, 0} ->
             continue_recovered_parallel_execution(Transition, State);
         _ ->
             case maps:find(node_input, Transition) of
@@ -1877,7 +2227,12 @@ recover_parallel_pending_nodes(
         RecoveredState#agent_state.id,
         NodeId
     ),
-    Task = fun(_Context) -> execute_node(NodeFun, NodeInput) end,
+    BranchNodeInput = maps:get(
+        NodeId,
+        maps:get(node_inputs, RecoveredState#agent_state.active_execution, #{}),
+        NodeInput
+    ),
+    Task = fun(_Context) -> execute_node(NodeFun, BranchNodeInput) end,
     RecoveryResult = try
         hayata_node:recover_execution(
             NodePid,
