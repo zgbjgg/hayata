@@ -158,6 +158,65 @@ defmodule Hayata.AgentTest do
     end
   end
 
+  describe "human interventions" do
+    test "returns pending interventions and resumes the interrupted node" do
+      config = %{
+        id: {:hitl_test, make_ref()},
+        state: %{},
+        nodes: %{
+          approval: fn context ->
+            case Map.get(context, :hayata_intervention) do
+              nil ->
+                {:interrupt, %{message: "Approve document"}}
+
+              %{response: response} ->
+                %{approval: response}
+            end
+          end
+        },
+        decision_policy: fn context ->
+          case context.step do
+            0 -> {:next, :approval, %{}}
+            1 -> {:finish, context.state}
+          end
+        end,
+        max_steps: 3,
+        execution_timeout: 5000
+      }
+
+      {:ok, agent_sup_pid} = Hayata.Agent.start_link(config)
+
+      on_exit(fn ->
+        try do
+          Hayata.Agent.stop(agent_sup_pid)
+        catch
+          :exit, _reason -> :ok
+        end
+      end)
+
+      assert {:ok, _invocation_id} = Hayata.Agent.run(agent_sup_pid, %{})
+
+      assert {:ok, intervention_id, intervention} =
+               await_pending_intervention(agent_sup_pid, 100)
+
+      assert intervention.request == %{message: "Approve document"}
+
+      assert {:ok, execution_id} =
+               Hayata.Agent.resume(
+                 agent_sup_pid,
+                 intervention_id,
+                 :approved
+               )
+
+      assert is_reference(execution_id)
+
+      assert {:ok, %{approval: :approved}} =
+               await_result(agent_sup_pid, 100)
+
+      assert %{} = Hayata.Agent.pending_interventions(agent_sup_pid)
+    end
+  end
+
   defp agent_config do
     %{
       id: {:agent_test, make_ref()},
@@ -213,6 +272,23 @@ defmodule Hayata.AgentTest do
   end
 
   defp await_result(_agent_sup_pid, 0) do
+    {:error, :timeout}
+  end
+
+  defp await_pending_intervention(agent_sup_pid, attempts)
+       when attempts > 0 do
+    case Hayata.Agent.pending_interventions(agent_sup_pid) do
+      interventions when is_map(interventions) and map_size(interventions) > 0 ->
+        [{intervention_id, intervention} | _] = Map.to_list(interventions)
+        {:ok, intervention_id, intervention}
+
+      _ ->
+        Process.sleep(10)
+        await_pending_intervention(agent_sup_pid, attempts - 1)
+    end
+  end
+
+  defp await_pending_intervention(_agent_sup_pid, 0) do
     {:error, :timeout}
   end
 end
