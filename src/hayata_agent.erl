@@ -338,13 +338,13 @@ handle_cast(_Request, State) ->
 handle_info(
     {hayata_node_execution, NodeId, ExecutionId, FinalResult},
     #agent_state{
-        status = running,
+        status = Status,
         active_execution = #{
             type := parallel,
             pending := Pending
         } = Transition
     } = State
-) ->
+) when Status =:= running; Status =:= waiting_for_input ->
     case maps:find(NodeId, Pending) of
         {ok, ExecutionId} ->
             case extract_node_updates(FinalResult) of
@@ -374,13 +374,82 @@ handle_info(
                         Transition,
                         CompletedState
                     );
+                {interrupt, Request} ->
+                    Remaining = maps:remove(NodeId, Pending),
+                    Suspended = maps:put(
+                        NodeId,
+                        #{
+                            execution_id => ExecutionId,
+                            node_input => maps:get(
+                                node_input,
+                                Transition
+                            )
+                        },
+                        maps:get(suspended, Transition, #{})
+                    ),
+                    UpdatedTransition = Transition#{
+                        pending => Remaining,
+                        suspended => Suspended
+                    },
+                    InterventionId = {
+                        State#agent_state.invocation_id,
+                        State#agent_state.current_step,
+                        NodeId
+                    },
+                    Intervention = #{
+                        intervention_id => InterventionId,
+                        node_id => NodeId,
+                        execution_id => ExecutionId,
+                        node_input => maps:get(
+                            node_input,
+                            Transition
+                        ),
+                        request => Request
+                    },
+                    WaitingState = cancel_invocation_timeout(
+                        State#agent_state{
+                            status = waiting_for_input,
+                            active_execution = UpdatedTransition,
+                            pending_intervention = Intervention
+                        }
+                    ),
+                    case persist_invocation_checkpoint(WaitingState) of
+                        ok ->
+                            telemetry:execute(
+                                [
+                                    hayata,
+                                    agent,
+                                    human_intervention,
+                                    required
+                                ],
+                                #{},
+                                #{
+                                    agent_id => WaitingState#agent_state.id,
+                                    invocation_id =>
+                                        WaitingState#agent_state.invocation_id,
+                                    intervention_id => InterventionId,
+                                    node_id => NodeId
+                                }
+                            ),
+                            EventState = emit_stream_event(
+                                WaitingState,
+                                human_intervention_required,
+                                Intervention
+                            ),
+                            {noreply, EventState};
+                        {error, Reason} ->
+                            FailedState = fail_invocation(
+                                Reason,
+                                WaitingState
+                            ),
+                            {noreply, FailedState}
+                    end;
                 {error, Reason} ->
                     FailedState = fail_invocation(Reason, State),
                     _ = persist_invocation_checkpoint(FailedState),
                     {noreply, FailedState}
             end;
         _ ->
-            %% Ignore stale or unrelated execution notifications.
             {noreply, State}
     end;
 handle_info(
@@ -847,7 +916,7 @@ apply_node_result(FinalResult, State) ->
     end.
 
 -spec extract_node_updates(map()) ->
-    {ok, map()} | {error, term()}.
+    {ok, map()} | {interrupt, map()} | {error, term()}.
 extract_node_updates(FinalResult) ->
     case {
         maps:get(status, FinalResult, undefined),
@@ -858,6 +927,8 @@ extract_node_updates(FinalResult) ->
             {error, {node_execution_failed, Errors}};
         {completed, _Errors, Results} ->
             case maps:find(node_result, Results) of
+                {ok, {ok, {interrupt, Request}}} when is_map(Request) ->
+                    {interrupt, Request};
                 {ok, {ok, Updates}} when is_map(Updates) ->
                     {ok, Updates};
                 {ok, Other} ->
@@ -1341,9 +1412,19 @@ checkpoint_status(_Status) ->
     map(),
     #agent_state{}
 ) -> {noreply, #agent_state{}}.
-persist_parallel_result(UpdatedTransition, Remaining, Results, Transition, State) ->
-    case map_size(Remaining) of
-        0 ->
+persist_parallel_result(
+    UpdatedTransition,
+    Remaining,
+    Results,
+    Transition,
+    State
+) ->
+    Suspended = maps:get(suspended, UpdatedTransition, #{}),
+    case {
+        map_size(Remaining),
+        map_size(Suspended)
+    } of
+        {0, 0} ->
             OrderedResults = [
                 maps:get(ResultNodeId, Results)
              || ResultNodeId <- maps:get(node_ids, Transition)
@@ -1362,7 +1443,10 @@ persist_parallel_result(UpdatedTransition, Remaining, Results, Transition, State
                             {noreply, NextState}
                     end;
                 {error, Reason} ->
-                    FailedState = fail_invocation(Reason, UpdatedState),
+                    FailedState = fail_invocation(
+                        Reason,
+                        UpdatedState
+                    ),
                     _ = persist_invocation_checkpoint(FailedState),
                     {noreply, FailedState}
             end;
@@ -1374,7 +1458,10 @@ persist_parallel_result(UpdatedTransition, Remaining, Results, Transition, State
                 ok ->
                     {noreply, UpdatedState};
                 {error, Reason} ->
-                    FailedState = fail_invocation(Reason, UpdatedState),
+                    FailedState = fail_invocation(
+                        Reason,
+                        UpdatedState
+                    ),
                     _ = persist_invocation_checkpoint(FailedState),
                     {noreply, FailedState}
             end
