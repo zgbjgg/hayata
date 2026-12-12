@@ -29,6 +29,8 @@ For Elixir applications, see the [Elixir integration guide](README_ELIXIR.md).
 -   Configurable invocation checkpoint and task-result storage, with
     Mnesia, ETS, and PostgreSQL backends.
 -   Recovery of interrupted invocations, including parallel transitions.
+-   Human-in-the-loop (HITL) node interruptions, with persisted
+    interventions and resumable sequential and parallel execution.
 -   Conservative handling of uncertain tasks: a task marked as running
     without a durable result is not silently re-executed.
 -   Telemetry lifecycle events for agents, nodes, edges, and reducers.
@@ -633,6 +635,8 @@ The event types are:
 | `node_completed` | A node execution has completed. | `node_id`, `execution_id`. |
 | `invocation_completed` | The invocation completed successfully. | `result`. |
 | `invocation_failed` | The invocation failed. | `reason`. |
+| `human_intervention_required` | A node has suspended its execution and is waiting for a human response. | `intervention_id`, `node_id`, `execution_id`, `node_input`, `request`. |
+| `human_intervention_resolved` | A pending intervention has been accepted and its node execution is being resumed. | Intervention metadata, including `intervention_id` and `node_id`. |
 
 Sequence numbers start at `1` for each invocation. In parallel
 transitions, lifecycle and partial-result events from different nodes
@@ -714,6 +718,100 @@ node context and no `hayata_agent_event` messages are emitted.
 
 Streaming requires a subscriber. Unknown options, an invalid subscriber,
 or an invalid `stream` value return an error.
+
+
+## Human-in-the-loop (HITL)
+
+A node can pause an invocation and request a human decision by returning
+`{interrupt, Request}`. The request is application-defined.
+Hayata persists the intervention and invocation checkpoint before
+emitting the `human_intervention_required` event.
+
+### Interrupting and resuming a node
+
+The interrupted node receives its original input again when resumed.
+Hayata adds a reserved `hayata_intervention` entry to the node
+context. It contains the intervention ID, request, and human response:
+
+```erlang
+approval_node(Context) ->
+    case maps:find(hayata_intervention, Context) of
+        error ->
+            {interrupt, #{
+                kind => purchase_order_approval,
+                message => <<"A human must approve this purchase order">>
+            }};
+        {ok, #{response := Response}} ->
+            #{
+                approval => Response,
+                processed => true
+            }
+    end.
+```
+
+The first execution returns the interrupt request. After the application
+resumes the intervention, Hayata executes only the interrupted node
+again. Previously completed nodes are not repeated.
+
+Call `hayata_agent:resume/3` with the agent PID, the intervention ID
+received in the event, and an application-defined response:
+
+```erlang
+{ok, ExecutionId} = hayata_agent:resume(
+    AgentPid,
+    InterventionId,
+    #{
+        approved => true,
+        comment => <<"Approved by the purchasing manager">>
+    }
+).
+```
+
+A successful call returns the execution ID for the resumed node.
+An unknown or already resolved intervention returns
+`{error, intervention_not_found}`; an invocation without a pending
+intervention returns `{error, no_pending_intervention}`.
+
+The agent status is `waiting_for_input` while it has pending interventions.
+A new invocation is rejected with `{error, intervention_pending}` until
+all pending interventions have been resolved.
+
+### Inspecting pending interventions
+
+`hayata_agent:get_info/1` includes a `pending_interventions` map keyed by
+intervention ID. Each value contains metadata such as `node_id`,
+`execution_id`, `node_input`, and `request`. The compatibility field
+`pending_intervention` exposes the first pending intervention.
+
+The `human_intervention_required` event's `data` contains the intervention
+metadata, including the ID required by `resume/3`. The
+`human_intervention_resolved` event is emitted when the response has
+been accepted.
+
+### HITL with parallel nodes
+
+HITL also works inside a parallel transition. A branch that requests
+human input is suspended while the other branches continue executing.
+The invocation retains completed branch results and pending
+interventions. Resuming an intervention re-executes only that branch;
+the parallel transition proceeds to fan-in after every branch has
+completed and every pending intervention has been resolved.
+
+An invocation can have more than one pending intervention. Resolve
+each one using its own intervention ID. Resolving one branch does not
+resolve or discard the other pending interventions.
+
+### Streaming and HITL
+
+When invocation streaming is enabled, the subscriber receives
+`human_intervention_required` and `human_intervention_resolved` alongside
+regular lifecycle events. The application can present the request to a
+human, collect a response, and call `resume/3`. The intervention event
+is emitted only after its checkpoint has been persisted.
+
+See `examples/hayata_hitl_example.erl` and
+`examples/hayata_parallel_hitl_example.erl` for complete sequential and
+parallel Erlang examples.
 
 ## Parallel node execution
 
