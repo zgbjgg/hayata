@@ -275,11 +275,13 @@ handle_call(
     },
     _From,
     #agent_state{
-        status = running,
+        status = Status,
         invocation_id = InvocationId,
         stream_enabled = true
     } = State
-) when is_map(PartialResult) ->
+) when
+    (Status =:= running orelse Status =:= waiting_for_input),
+    is_map(PartialResult) ->
     case active_node_execution(
         NodeId,
         ExecutionId,
@@ -311,11 +313,11 @@ handle_call(
     {hayata_llm_stream_event, InvocationId, NodeId, ExecutionId, Event},
     _From,
     #agent_state{
-        status = running,
+        status = Status,
         invocation_id = InvocationId,
         stream_enabled = true
     } = State
-) ->
+) when Status =:= running; Status =:= waiting_for_input ->
     case active_node_execution(
         NodeId,
         ExecutionId,
@@ -428,22 +430,18 @@ handle_info(
                         Intervention,
                         State#agent_state.pending_interventions
                     ),
-                    WaitingStatus = case map_size(Remaining) of
-                        0 -> waiting_for_input;
-                        _ -> running
-                    end,
                     WaitingBase = State#agent_state{
-                        status = WaitingStatus,
+                        status = waiting_for_input,
                         active_execution = UpdatedTransition,
                         pending_intervention = first_pending_intervention(
                             PendingInterventions
                         ),
                         pending_interventions = PendingInterventions
                     },
-                    WaitingState = case WaitingStatus of
-                        waiting_for_input ->
+                    WaitingState = case map_size(Remaining) of
+                        0 ->
                             cancel_invocation_timeout(WaitingBase);
-                        running ->
+                        _ ->
                             WaitingBase
                     end,
                     case persist_invocation_checkpoint(WaitingState) of
@@ -557,7 +555,16 @@ handle_info(
 ) ->
     %% Ignore notifications from old or already completed executions.
     {noreply, State};
-handle_info({invocation_timeout, InvocationId}, #agent_state{status = running, invocation_id = InvocationId} = State) ->
+handle_info(
+    {invocation_timeout, InvocationId},
+    #agent_state{
+        status = Status,
+        invocation_id = InvocationId,
+        timeout_ref = TimeoutRef
+    } = State
+) when
+    (Status =:= running orelse Status =:= waiting_for_input),
+    TimeoutRef =/= undefined ->
     Reason = timeout,
     TimedOutState = State#agent_state{
         timeout_ref = undefined
@@ -1767,13 +1774,12 @@ persist_parallel_result(
             end;
         _ ->
             NextStatus = case {
-                map_size(Remaining),
                 map_size(Suspended),
                 map_size(State#agent_state.pending_interventions)
             } of
-                {0, SuspendedCount, _} when SuspendedCount > 0 ->
+                {SuspendedCount, _} when SuspendedCount > 0 ->
                     waiting_for_input;
-                {0, 0, PendingCount} when PendingCount > 0 ->
+                {0, PendingCount} when PendingCount > 0 ->
                     waiting_for_input;
                 _ ->
                     running
@@ -1782,10 +1788,10 @@ persist_parallel_result(
                 status = NextStatus,
                 active_execution = UpdatedTransition
             },
-            UpdatedState = case NextStatus of
-                waiting_for_input ->
+            UpdatedState = case map_size(Remaining) of
+                0 ->
                     cancel_invocation_timeout(UpdatedState0);
-                running ->
+                _ ->
                     UpdatedState0
             end,
             case persist_invocation_checkpoint(UpdatedState) of
