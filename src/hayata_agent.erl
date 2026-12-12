@@ -811,26 +811,26 @@ apply_node_result(FinalResult, State) ->
     } of
         {completed, Errors, _Results} when map_size(Errors) > 0 ->
             {error, {node_execution_failed, Errors}, State};
-        {ok, {interrupt, Request}} when is_map(Request) ->
-            ActiveExecution = State#agent_state.active_execution,
-            InterventionId = {
-                State#agent_state.invocation_id,
-                State#agent_state.current_step
-            },
-            Intervention = #{
-                intervention_id => InterventionId,
-                node_id => maps:get(node_id, ActiveExecution),
-                execution_id => maps:get(execution_id, ActiveExecution),
-                node_input => maps:get(node_input, ActiveExecution),
-                request => Request
-            },
-            {interrupt, Intervention, State#agent_state{
-                status = waiting_for_input,
-                active_execution = undefined,
-                pending_intervention = Intervention
-            }};
         {completed, _Errors, Results} ->
             case maps:find(node_result, Results) of
+                {ok, {interrupt, Request}} when is_map(Request) ->
+                    ActiveExecution = State#agent_state.active_execution,
+                    InterventionId = {
+                        State#agent_state.invocation_id,
+                        State#agent_state.current_step
+                    },
+                    Intervention = #{
+                        intervention_id => InterventionId,
+                        node_id => maps:get(node_id, ActiveExecution),
+                        execution_id => maps:get(execution_id, ActiveExecution),
+                        node_input => maps:get(node_input, ActiveExecution),
+                        request => Request
+                    },
+                    {interrupt, Intervention, State#agent_state{
+                        status = waiting_for_input,
+                        active_execution = undefined,
+                        pending_intervention = Intervention
+                    }};
                 {ok, {ok, Updates}} when is_map(Updates) ->
                     NewContext = maps:merge(State#agent_state.state, Updates),
                     {ok, State#agent_state{
