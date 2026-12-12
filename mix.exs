@@ -6,7 +6,7 @@ defmodule Hayata.MixProject do
 
     [
       app: :hayata,
-      version: "2.3.0",
+      version: "2.3.1",
       elixir: ">= 1.11.0",
       start_permanent: Mix.env() == :prod,
       deps: deps(otp_release),
