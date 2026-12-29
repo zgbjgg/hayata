@@ -976,6 +976,80 @@ run_executes_rag_through_tool_handler_test() ->
         error(rag_tool_result_not_received)
     end.
 
+run_with_trace_preserves_complete_turn_test() ->
+    Question = #{
+        role => user,
+        content => [#{type => text, text => <<"Hello">>}]
+    },
+    Response = text_response(<<"Hi">>),
+    LLM = fun(_Request) -> {ok, Response} end,
+
+    {ok, Result} = hayata_tool_loop:run_with_trace(
+        LLM,
+        #{messages => [Question]},
+        [],
+        3
+    ),
+
+    ?assertEqual(
+        [Question, maps:get(message, Response)],
+        maps:get(turn_messages, Result)
+    ).
+
+run_with_trace_preserves_completed_tool_sequence_on_error_test() ->
+    Question = #{
+        role => user,
+        content => [#{type => text, text => <<"Weather?">>}]
+    },
+    Tool = weather_tool(),
+    Parent = self(),
+
+    LLM = fun(Request) ->
+        case length(maps:get(messages, Request)) of
+            1 ->
+                {ok, tool_call_response()};
+            _ ->
+                Parent ! second_call,
+                {error, provider_unavailable}
+        end
+    end,
+
+    {error, {llm_failed, provider_unavailable}, Trace} =
+        hayata_tool_loop:run_with_trace(
+            LLM,
+            #{messages => [Question]},
+            [Tool],
+            3
+        ),
+
+    [Question, AssistantMessage, ToolMessage] =
+        maps:get(turn_messages, Trace),
+
+    ?assertEqual(assistant, maps:get(role, AssistantMessage)),
+    ?assertEqual(tool, maps:get(role, ToolMessage)),
+    ?assertEqual([], maps:get(pending_tool_calls, Trace)).
+
+run_with_trace_excludes_pending_tool_calls_test() ->
+    Question = #{
+        role => user,
+        content => [#{type => text, text => <<"Weather?">>}]
+    },
+    LLM = fun(_Request) -> {ok, tool_call_response()} end,
+
+    {error, max_iterations_reached, Trace} =
+        hayata_tool_loop:run_with_trace(
+            LLM,
+            #{messages => [Question]},
+            [weather_tool()],
+            1
+        ),
+
+    ?assertEqual([Question], maps:get(turn_messages, Trace)),
+    ?assertEqual(
+        1,
+        length(maps:get(pending_tool_calls, Trace))
+    ).
+
 -spec request() -> map().
 request() ->
     #{
