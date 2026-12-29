@@ -1,0 +1,355 @@
+
+-module(hayata_conversation).
+
+-export([
+    run/5
+]).
+
+-type options() :: #{
+    strategy => none | sliding_window | summarize,
+    max_turns => non_neg_integer(),
+    budget := map(),
+    tools => list(),
+    max_tool_iterations => pos_integer(),
+    summarization => map()
+}.
+
+%% @doc Executes a conversation turn and returns a state update.
+-spec run(function(), map(), [map()], map(), options()) -> map().
+run(LLM, LLMConfig, Messages, Question, Options)
+        when is_function(LLM, 1),
+             is_map(LLMConfig),
+             is_list(Messages),
+             is_map(Question),
+             is_map(Options) ->
+    case validate_input(Question, Options) of
+        ok ->
+            execute_turn(
+                LLM,
+                LLMConfig,
+                Messages,
+                Question,
+                Options
+            );
+        {error, Reason} ->
+            error_state(Messages, Question, undefined, Reason)
+    end;
+run(_LLM, _LLMConfig, Messages, Question, _Options)
+        when is_list(Messages), is_map(Question) ->
+    error_state(
+        Messages,
+        Question,
+        undefined,
+        invalid_request
+    );
+run(_LLM, _LLMConfig, _Messages, _Question, _Options) ->
+    error_state([], undefined, undefined, invalid_request).
+
+-spec validate_input(map(), map()) -> ok | {error, term()}.
+validate_input(
+    #{role := user, content := Content},
+    Options
+) when is_list(Content) ->
+    validate_options(Options);
+validate_input(_Question, _Options) ->
+    {error, invalid_question}.
+
+-spec validate_options(map()) -> ok | {error, term()}.
+validate_options(Options) ->
+    Strategy = maps:get(strategy, Options, summarize),
+    MaxTurns = maps:get(max_turns, Options, 10),
+    MaxIterations = maps:get(max_tool_iterations, Options, 5),
+    Budget = maps:get(budget, Options, undefined),
+    Tools = maps:get(tools, Options, []),
+    Summarization = maps:get(summarization, Options, #{}),
+
+    case {
+        valid_strategy(Strategy),
+        is_integer(MaxTurns) andalso MaxTurns >= 0,
+        is_integer(MaxIterations) andalso MaxIterations > 0,
+        is_map(Budget),
+        is_list(Tools),
+        is_map(Summarization)
+    } of
+        {true, true, true, true, true, true} ->
+            ok;
+        _ ->
+            {error, invalid_options}
+    end.
+
+-spec valid_strategy(term()) -> boolean().
+valid_strategy(Strategy) ->
+    lists:member(Strategy, [none, sliding_window, summarize]).
+
+-spec execute_turn(
+    function(),
+    map(),
+    [map()],
+    map(),
+    map()
+) -> map().
+execute_turn(LLM, LLMConfig, Messages, Question, Options) ->
+    PreviousSummary = maps:get(
+        conversation_summary,
+        Options,
+        undefined
+    ),
+    Strategy = maps:get(strategy, Options, summarize),
+    HistoryOptions = #{max_turns => maps:get(max_turns, Options, 10)},
+
+    case hayata_history:select(Messages, Strategy, HistoryOptions) of
+        {ok, Selection} ->
+            summarize_history(
+                LLM,
+                LLMConfig,
+                Messages,
+                Question,
+                PreviousSummary,
+                Selection,
+                Options
+            );
+        {error, Reason} ->
+            error_state(Messages, Question, PreviousSummary, Reason)
+    end.
+
+-spec summarize_history(
+    function(),
+    map(),
+    [map()],
+    map(),
+    binary() | undefined,
+    map(),
+    map()
+) -> map().
+summarize_history(
+    LLM,
+    LLMConfig,
+    Messages,
+    Question,
+    PreviousSummary,
+    Selection,
+    Options
+) ->
+    ToSummarize = maps:get(to_summarize, Selection, []),
+
+    case summarize_if_needed(
+        LLM,
+        PreviousSummary,
+        ToSummarize,
+        maps:get(summarization, Options, #{})
+    ) of
+        {ok, Summary} ->
+            prepare_request(
+                LLM,
+                LLMConfig,
+                Messages,
+                Question,
+                Summary,
+                Selection,
+                Options
+            );
+        {error, Reason} ->
+            error_state(
+                Messages,
+                Question,
+                PreviousSummary,
+                {summarization_failed, Reason}
+            )
+    end.
+
+-spec summarize_if_needed(
+    function(),
+    binary() | undefined,
+    [map()],
+    map()
+) -> {ok, binary() | undefined} | {error, term()}.
+summarize_if_needed(_LLM, Summary, [], _Options) ->
+    {ok, Summary};
+summarize_if_needed(LLM, PreviousSummary, Messages, Options) ->
+    hayata_summarizer:summarize(
+        LLM,
+        PreviousSummary,
+        Messages,
+        Options
+    ).
+
+-spec prepare_request(
+    function(),
+    map(),
+    [map()],
+    map(),
+    binary() | undefined,
+    map(),
+    map()
+) -> map().
+prepare_request(
+    LLM,
+    LLMConfig,
+    Messages,
+    Question,
+    Summary,
+    Selection,
+    Options
+) ->
+    SelectedMessages = maps:get(messages, Selection),
+    ContextMessages = add_summary(Summary, SelectedMessages),
+    RequestMessages = ContextMessages ++ [Question],
+    Request = #{messages => RequestMessages},
+
+    case hayata_token_budget:validate(
+        LLMConfig,
+        Request,
+        maps:get(budget, Options)
+    ) of
+        {ok, BudgetResult} ->
+            execute_request(
+                LLM,
+                Messages,
+                Question,
+                Summary,
+                Request,
+                BudgetResult,
+                Options
+            );
+        {error, Reason} ->
+            error_state(
+                Messages,
+                Question,
+                maps:get(conversation_summary, Options, undefined),
+                Reason
+            )
+    end.
+
+-spec add_summary(binary() | undefined, [map()]) -> [map()].
+add_summary(Summary, Messages)
+        when is_binary(Summary), byte_size(Summary) > 0 ->
+    SummaryMessage = #{
+        role => developer,
+        content => [
+            #{
+                type => text,
+                text => <<"Conversation summary:\n", Summary/binary>>
+            }
+        ]
+    },
+    [SummaryMessage | Messages];
+add_summary(_Summary, Messages) ->
+    Messages.
+
+-spec execute_request(
+    function(),
+    [map()],
+    map(),
+    binary() | undefined,
+    map(),
+    map(),
+    map()
+) -> map().
+execute_request(
+    LLM,
+    Messages,
+    Question,
+    Summary,
+    Request,
+    BudgetResult,
+    Options
+) ->
+    Tools = maps:get(tools, Options, []),
+    MaxIterations = maps:get(max_tool_iterations, Options, 5),
+
+    case hayata_tool_loop:run_with_trace(
+        LLM,
+        Request,
+        Tools,
+        MaxIterations
+    ) of
+        {ok, Result} ->
+            success_state(
+                Messages,
+                Result,
+                Summary,
+                BudgetResult
+            );
+        {error, Reason, Trace} ->
+            partial_error_state(
+                Messages,
+                Question,
+                Summary,
+                Trace,
+                BudgetResult,
+                Reason
+            )
+    end.
+
+-spec success_state(
+    [map()],
+    map(),
+    binary() | undefined,
+    map()
+) -> map().
+success_state(Messages, Result, Summary, BudgetResult) ->
+    TurnMessages = maps:get(turn_messages, Result),
+
+    #{
+        messages => Messages ++ TurnMessages,
+        response => maps:get(response, Result),
+        conversation_summary => Summary,
+        conversation_error => undefined,
+        conversation_budget => BudgetResult,
+        conversation_iterations => maps:get(iterations, Result)
+    }.
+
+-spec partial_error_state(
+    [map()],
+    map(),
+    binary() | undefined,
+    map(),
+    map(),
+    term()
+) -> map().
+partial_error_state(
+    Messages,
+    _Question,
+    Summary,
+    Trace,
+    BudgetResult,
+    Reason
+) ->
+    TurnMessages = maps:get(turn_messages, Trace, []),
+    UpdatedMessages = Messages ++ TurnMessages,
+
+    #{
+        messages => UpdatedMessages,
+        response => undefined,
+        conversation_summary => Summary,
+        conversation_error => Reason,
+        conversation_budget => BudgetResult,
+        conversation_iterations => maps:get(iterations, Trace, 0),
+        conversation_pending_tool_calls => maps:get(
+            pending_tool_calls,
+            Trace,
+            []
+        )
+    }.
+
+-spec error_state(
+    [map()],
+    map() | undefined,
+    binary() | undefined,
+    term()
+) -> map().
+error_state(Messages, Question, Summary, Reason) ->
+    UpdatedMessages = append_question(Messages, Question),
+
+    #{
+        messages => UpdatedMessages,
+        response => undefined,
+        conversation_summary => Summary,
+        conversation_error => Reason
+    }.
+
+-spec append_question([map()], map() | undefined) -> [map()].
+append_question(Messages, #{role := user} = Question) ->
+    Messages ++ [Question];
+append_question(Messages, _Question) ->
+    Messages.
