@@ -2588,8 +2588,11 @@ invocation_initial_state(
         state = CurrentState
     }
 ) ->
-    Messages = maps:with([messages], CurrentState),
-    maps:merge(InitialState, Messages);
+    ConversationState = maps:with(
+        [messages, conversation_summary],
+        CurrentState
+    ),
+    maps:merge(InitialState, ConversationState);
 invocation_initial_state(#agent_state{initial_state = InitialState}) ->
     InitialState.
 

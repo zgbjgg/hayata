@@ -5753,6 +5753,51 @@ parallel_nodes_support_multiple_pending_interventions_test() ->
         )
     end).
 
+conversation_memory_preserves_summary_test() ->
+    Config = #{
+        id => make_ref(),
+        state => #{messages => []},
+        conversation_memory => true,
+        nodes => #{
+            update_history => fun(Context) ->
+                case maps:get(input, Context) of
+                    first ->
+                        #{conversation_summary => <<"first summary">>};
+                    second ->
+                        #{
+                            observed_summary => maps:get(
+                                conversation_summary,
+                                Context,
+                                undefined
+                            )
+                        }
+                end
+            end
+        },
+        decision_policy => fun(Context) ->
+            case maps:get(step, Context) of
+                0 -> {next, update_history, maps:get(input, Context)};
+                1 -> {finish, maps:get(state, Context)}
+            end
+        end,
+        max_steps => 3
+    },
+
+    with_agent(Config, fun(Agent) ->
+        {ok, _} = hayata_agent:run(Agent, first),
+        await_status(Agent, completed, 100),
+
+        {ok, _} = hayata_agent:run(Agent, second),
+        await_status(Agent, completed, 100),
+
+        {ok, Result} = hayata_agent:get_result(Agent),
+
+        ?assertEqual(
+            <<"first summary">>,
+            maps:get(observed_summary, Result)
+        )
+    end).
+
 conversation_memory_test_config(Enabled) ->
     #{
         id => make_ref(),
