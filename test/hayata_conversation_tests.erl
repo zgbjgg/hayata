@@ -430,6 +430,24 @@ run_does_not_append_malformed_user_question_test() ->
         Questions
     ).
 
+run_rejects_invalid_conversation_summary_test() ->
+    Result = hayata_conversation:run(
+        text_llm(<<"Answer">>),
+        #{},
+        [],
+        user_message(<<"Question">>),
+        options(#{conversation_summary => #{invalid => summary}})
+    ),
+
+    ?assertEqual(
+        invalid_options,
+        maps:get(conversation_error, Result)
+    ),
+    ?assertEqual(
+        [user_message(<<"Question">>)],
+        maps:get(messages, Result)
+    ).
+
 -spec options() -> map().
 options() ->
     options(#{}).

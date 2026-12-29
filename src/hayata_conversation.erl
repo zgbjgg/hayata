@@ -62,6 +62,7 @@ validate_options(Options) ->
     Budget = maps:get(budget, Options, undefined),
     Tools = maps:get(tools, Options, []),
     Summarization = maps:get(summarization, Options, #{}),
+    Summary = maps:get(conversation_summary, Options, undefined),
 
     case {
         valid_strategy(Strategy),
@@ -69,9 +70,10 @@ validate_options(Options) ->
         is_integer(MaxIterations) andalso MaxIterations > 0,
         is_map(Budget),
         is_list(Tools),
-        is_map(Summarization)
+        is_map(Summarization),
+        is_binary(Summary) orelse Summary =:= undefined
     } of
-        {true, true, true, true, true, true} ->
+        {true, true, true, true, true, true, true} ->
             ok;
         _ ->
             {error, invalid_options}
