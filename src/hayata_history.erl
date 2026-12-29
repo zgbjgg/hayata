@@ -101,7 +101,7 @@ turn_range(_First, _Last) ->
 -spec messages_for_turns(map(), [pos_integer()]) -> [map()].
 messages_for_turns(Turns, TurnIds) ->
     lists:append([
-        lists:reverse(maps:get(TurnId, Turns, []))
+        maps:get(TurnId, Turns, [])
         || TurnId <- TurnIds
     ]).
 
