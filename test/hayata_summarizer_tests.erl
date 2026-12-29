@@ -4,7 +4,7 @@
 
 summarize_generates_initial_summary_test() ->
     LLM = fun(Request) ->
-        ?assertEqual(1, length(maps:get(messages, Request))),
+        ?assertEqual(2, length(maps:get(messages, Request))),
         {ok, response(<<"Hayata is an Erlang framework.">>)}
     end,
 
