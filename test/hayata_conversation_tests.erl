@@ -348,6 +348,63 @@ run_returns_token_budget_information_test() ->
     ?assert(is_integer(maps:get(available_input_tokens, Budget))),
     ?assertEqual(estimated, maps:get(source, Budget)).
 
+run_preserves_new_summary_when_budget_validation_fails_test() ->
+    History = [
+        user_message(<<"Old question">>),
+        assistant_message(<<"Old answer">>),
+        user_message(<<"Recent question">>),
+        assistant_message(<<"Recent answer">>)
+    ],
+    Question = user_message(<<"New question">>),
+    PreviousSummary = <<"Previous summary.">>,
+
+    LLM = fun(Request) ->
+        Messages = maps:get(messages, Request),
+
+        case lists:any(
+            fun(Message) ->
+                maps:get(role, Message) =:= system
+            end,
+            Messages
+        ) of
+            true ->
+                {ok, response(<<"Updated summary.">>)};
+            false ->
+                error(unexpected_conversation_request)
+        end
+    end,
+
+    Result = hayata_conversation:run(
+        LLM,
+        #{},
+        History,
+        Question,
+        options(#{
+            strategy => summarize,
+            max_turns => 1,
+            conversation_summary => PreviousSummary,
+            budget => #{
+                context_window_tokens => 100,
+                max_output_tokens => 90,
+                safety_margin_tokens => 5
+            }
+        })
+    ),
+
+    ?assertEqual(
+        <<"Updated summary.">>,
+        maps:get(conversation_summary, Result)
+    ),
+    ?assertEqual(
+        History ++ [Question],
+        maps:get(messages, Result)
+    ),
+    ?assertMatch(
+        {context_window_exceeded, _},
+        maps:get(conversation_error, Result)
+    ),
+    ?assertEqual(undefined, maps:get(response, Result)).
+
 -spec options() -> map().
 options() ->
     options(#{}).

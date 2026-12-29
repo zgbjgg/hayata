@@ -215,7 +215,7 @@ prepare_request(
             error_state(
                 Messages,
                 Question,
-                maps:get(conversation_summary, Options, undefined),
+                Summary,
                 Reason
             )
     end.
