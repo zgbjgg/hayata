@@ -32,7 +32,7 @@ run(LLM, LLMConfig, Messages, Question, Options)
                 Options
             );
         {error, Reason} ->
-            error_state(Messages, Question, undefined, Reason)
+            error_state(Messages, Question, valid_summary(Options), Reason)
     end;
 run(_LLM, _LLMConfig, Messages, Question, _Options)
         when is_list(Messages), is_map(Question) ->
@@ -358,3 +358,12 @@ append_question(
     Messages ++ [Question];
 append_question(Messages, _Question) ->
     Messages.
+
+-spec valid_summary(map()) -> binary() | undefined.
+valid_summary(Options) ->
+    case maps:get(conversation_summary, Options, undefined) of
+        Summary when is_binary(Summary) ->
+            Summary;
+        _ ->
+            undefined
+    end.

@@ -448,6 +448,34 @@ run_rejects_invalid_conversation_summary_test() ->
         maps:get(messages, Result)
     ).
 
+run_preserves_summary_when_options_are_invalid_test() ->
+    Summary = <<"Existing valid summary.">>,
+    Question = user_message(<<"New question">>),
+
+    Result = hayata_conversation:run(
+        text_llm(<<"Answer">>),
+        #{},
+        [],
+        Question,
+        options(#{
+            strategy => unknown,
+            conversation_summary => Summary
+        })
+    ),
+
+    ?assertEqual(
+        invalid_options,
+        maps:get(conversation_error, Result)
+    ),
+    ?assertEqual(
+        Summary,
+        maps:get(conversation_summary, Result)
+    ),
+    ?assertEqual(
+        [Question],
+        maps:get(messages, Result)
+    ).
+
 -spec options() -> map().
 options() ->
     options(#{}).
