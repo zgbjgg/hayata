@@ -349,7 +349,10 @@ error_state(Messages, Question, Summary, Reason) ->
     }.
 
 -spec append_question([map()], map() | undefined) -> [map()].
-append_question(Messages, #{role := user} = Question) ->
+append_question(
+    Messages,
+    #{role := user, content := Content} = Question
+) when is_list(Content) ->
     Messages ++ [Question];
 append_question(Messages, _Question) ->
     Messages.

@@ -405,6 +405,31 @@ run_preserves_new_summary_when_budget_validation_fails_test() ->
     ),
     ?assertEqual(undefined, maps:get(response, Result)).
 
+run_does_not_append_malformed_user_question_test() ->
+    Questions = [
+        #{role => user},
+        #{role => user, content => <<"Invalid content">>}
+    ],
+
+    lists:foreach(
+        fun(Question) ->
+            Result = hayata_conversation:run(
+                text_llm(<<"Answer">>),
+                #{},
+                [],
+                Question,
+                options()
+            ),
+
+            ?assertEqual(
+                invalid_question,
+                maps:get(conversation_error, Result)
+            ),
+            ?assertEqual([], maps:get(messages, Result))
+        end,
+        Questions
+    ).
+
 -spec options() -> map().
 options() ->
     options(#{}).
