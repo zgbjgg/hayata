@@ -335,6 +335,22 @@ execute_rejects_non_object_nested_argument_test() ->
         )
     ).
 
+execute_rejects_duplicate_normalized_arguments_test() ->
+    ?assertEqual(
+        {error, {
+            invalid_arguments,
+            {duplicate_argument, <<"city">>}
+        }},
+        hayata_tool:execute(
+            <<"get_weather">>,
+            #{
+                city => <<"Puebla">>,
+                <<"city">> => <<"CDMX">>
+            },
+            [weather_tool()]
+        )
+    ).
+
 -spec weather_tool() -> map().
 weather_tool() ->
     #{

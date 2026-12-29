@@ -77,35 +77,11 @@ execute_handler(Name, Arguments, Handler) ->
 
 -spec validate_arguments(term(), map()) -> ok | {error, term()}.
 validate_arguments(Arguments, Schema) when is_map(Arguments) ->
-    case maps:get(type, Schema, undefined) of
-        object ->
-            case maps:get(properties, Schema, undefined) of
-                Properties when is_map(Properties) ->
-                    case validate_required(
-                        Arguments,
-                        maps:get(required, Schema, [])
-                    ) of
-                        ok ->
-                            case validate_known_arguments(
-                                maps:to_list(Arguments),
-                                Properties
-                            ) of
-                                ok ->
-                                    validate_argument_types(
-                                        maps:to_list(Arguments),
-                                        Properties
-                                    );
-                                {error, Reason} ->
-                                    {error, Reason}
-                            end;
-                        {error, Reason} ->
-                            {error, Reason}
-                    end;
-                _Other ->
-                    {error, invalid_schema}
-            end;
-        _Other ->
-            {error, invalid_schema}
+    case validate_unique_argument_keys(maps:keys(Arguments), []) of
+        ok ->
+            validate_arguments_schema(Arguments, Schema);
+        {error, Reason} ->
+            {error, Reason}
     end;
 validate_arguments(_Arguments, _Schema) ->
     {error, expected_object}.
@@ -425,3 +401,56 @@ validate_property_schema(#{type := Type})
     ok;
 validate_property_schema(_Schema) ->
     {error, invalid_property_schema}.
+
+-spec validate_unique_argument_keys([term()], [binary()]) ->
+    ok | {error, term()}.
+validate_unique_argument_keys([Key | Rest], Seen) ->
+    case normalize_key(Key) of
+        {ok, NormalizedKey} ->
+            case lists:member(NormalizedKey, Seen) of
+                true ->
+                    {error, {duplicate_argument, NormalizedKey}};
+                false ->
+                    validate_unique_argument_keys(
+                        Rest,
+                        [NormalizedKey | Seen]
+                    )
+            end;
+        error ->
+            {error, invalid_property_name}
+    end;
+validate_unique_argument_keys([], _Seen) ->
+    ok.
+
+-spec validate_arguments_schema(map(), map()) -> ok | {error, term()}.
+validate_arguments_schema(Arguments, Schema) ->
+    case maps:get(type, Schema, undefined) of
+        object ->
+            case maps:get(properties, Schema, undefined) of
+                Properties when is_map(Properties) ->
+                    case validate_required(
+                        Arguments,
+                        maps:get(required, Schema, [])
+                    ) of
+                        ok ->
+                            case validate_known_arguments(
+                                maps:to_list(Arguments),
+                                Properties
+                            ) of
+                                ok ->
+                                    validate_argument_types(
+                                        maps:to_list(Arguments),
+                                        Properties
+                                    );
+                                {error, Reason} ->
+                                    {error, Reason}
+                            end;
+                        {error, Reason} ->
+                            {error, Reason}
+                    end;
+                _Other ->
+                    {error, invalid_schema}
+            end;
+        _Other ->
+            {error, invalid_schema}
+    end.
