@@ -184,6 +184,8 @@ validate_argument_type(
         {error, Reason} ->
             {error, {invalid_object, Name, Reason}}
     end;
+validate_argument_type(Name, _Value, #{type := object}) ->
+    {error, {invalid_type, Name, object}};
 validate_argument_type(Name, Value, #{type := string}) ->
     validate_primitive_type(Name, Value, string);
 validate_argument_type(Name, Value, #{type := number}) ->
