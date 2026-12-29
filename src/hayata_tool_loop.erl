@@ -84,7 +84,8 @@ run_with_trace(_LLM, _Request, _Tools, _MaxIterations) ->
     {ok, [map()]} | {error, invalid_request}.
 initial_turn_messages(Messages) ->
     case lists:reverse(Messages) of
-        [#{role := user} = Question | _Rest] ->
+        [#{role := user, content := Content} = Question | _Rest]
+                when is_list(Content) ->
             {ok, [Question]};
         _ ->
             {error, invalid_request}

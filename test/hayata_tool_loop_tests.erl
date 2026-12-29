@@ -1050,6 +1050,23 @@ run_with_trace_excludes_pending_tool_calls_test() ->
         length(maps:get(pending_tool_calls, Trace))
     ).
 
+run_with_trace_rejects_user_message_without_content_test() ->
+    LLM = fun(_Request) ->
+        error(llm_should_not_be_called)
+    end,
+
+    Question = #{role => user},
+
+    ?assertMatch(
+        {error, invalid_request, _},
+        hayata_tool_loop:run_with_trace(
+            LLM,
+            #{messages => [Question]},
+            [],
+            3
+        )
+    ).
+
 -spec request() -> map().
 request() ->
     #{
