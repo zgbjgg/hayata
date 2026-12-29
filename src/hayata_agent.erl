@@ -2556,7 +2556,30 @@ maybe_add_llm(
         LLMStream,
         ContextWithLLM
     ),
-    maps:put(hayata_tool_loop, ToolLoop, ContextWithStream).
+    Conversation = fun(Messages, Question, Options) ->
+        ConversationOptions = maps:put(
+            conversation_summary,
+            maps:get(conversation_summary, Context, undefined),
+            Options
+        ),
+        hayata_conversation:run(
+            LLM,
+            LLMConfig,
+            Messages,
+            Question,
+            ConversationOptions
+        )
+    end,
+    ContextWithToolLoop = maps:put(
+        hayata_tool_loop,
+        ToolLoop,
+        ContextWithStream
+    ),
+    maps:put(
+        hayata_conversation,
+        Conversation,
+        ContextWithToolLoop
+    ).
 
 -spec active_node_execution(atom(), reference(), term()) -> boolean().
 active_node_execution(

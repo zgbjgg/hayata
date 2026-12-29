@@ -5798,6 +5798,178 @@ conversation_memory_preserves_summary_test() ->
         )
     end).
 
+conversation_is_available_to_node_test() ->
+    Config = #{
+        id => make_ref(),
+        state => #{},
+        conversation_memory => false,
+        nodes => #{
+            check_conversation => fun(Context) ->
+                Conversation = maps:get(hayata_conversation, Context),
+                #{
+                    conversation_available =>
+                        is_function(Conversation, 3)
+                }
+            end
+        },
+        llm => #{
+            adapter => hayata_llm_adapter_mock,
+            model => <<"mock-model">>,
+            provider_config => #{response_mode => text}
+        },
+        decision_policy => fun(Context) ->
+            case maps:get(step, Context) of
+                0 ->
+                    {next, check_conversation, undefined};
+                1 ->
+                    {finish, maps:get(state, Context)}
+            end
+        end,
+        max_steps => 3
+    },
+
+    with_agent(Config, fun(Agent) ->
+        {ok, _} = hayata_agent:run(Agent, start),
+        await_status(Agent, completed, 100),
+
+        {ok, Result} = hayata_agent:get_result(Agent),
+
+        ?assertEqual(true, maps:get(conversation_available, Result))
+    end).
+
+conversation_uses_agent_summary_test() ->
+    Summary = <<"Previous conversation summary">>,
+    Config = #{
+        id => make_ref(),
+        state => #{
+            messages => [],
+            conversation_summary => Summary
+        },
+        conversation_memory => true,
+        nodes => #{
+            ask_conversation => fun(Context) ->
+                Conversation = maps:get(hayata_conversation, Context),
+                Question = #{
+                    role => user,
+                    content => [
+                        #{
+                            type => text,
+                            text => <<"Hello">>
+                        }
+                    ]
+                },
+
+                Conversation(
+                    maps:get(messages, Context, []),
+                    Question,
+                    #{
+                        strategy => none,
+                        budget => #{
+                            context_window_tokens => 128000,
+                            max_output_tokens => 8192,
+                            safety_margin_tokens => 1024
+                        }
+                    }
+                )
+            end
+        },
+        llm => #{
+            adapter => hayata_llm_adapter_mock,
+            model => <<"mock-model">>,
+            provider_config => #{response_mode => text}
+        },
+        decision_policy => fun(Context) ->
+            case maps:get(step, Context) of
+                0 ->
+                    {next, ask_conversation, undefined};
+                1 ->
+                    {finish, maps:get(state, Context)}
+            end
+        end,
+        max_steps => 3
+    },
+
+    with_agent(Config, fun(Agent) ->
+        {ok, _} = hayata_agent:run(Agent, start),
+        await_status(Agent, completed, 100),
+
+        {ok, Result} = hayata_agent:get_result(Agent),
+
+        ?assertEqual(
+            Summary,
+            maps:get(conversation_summary, Result)
+        ),
+        ?assertEqual(undefined, maps:get(conversation_error, Result)),
+        ?assertMatch(
+            #{finish_reason := stop},
+            maps:get(response, Result)
+        )
+    end).
+
+conversation_returns_state_update_test() ->
+    Config = #{
+        id => make_ref(),
+        state => #{messages => []},
+        conversation_memory => false,
+        nodes => #{
+            ask_conversation => fun(Context) ->
+                Conversation = maps:get(hayata_conversation, Context),
+                Question = #{
+                    role => user,
+                    content => [
+                        #{
+                            type => text,
+                            text => <<"Hello">>
+                        }
+                    ]
+                },
+
+                Conversation(
+                    maps:get(messages, Context, []),
+                    Question,
+                    #{
+                        strategy => none,
+                        budget => #{
+                            context_window_tokens => 128000,
+                            max_output_tokens => 8192,
+                            safety_margin_tokens => 1024
+                        }
+                    }
+                )
+            end
+        },
+        llm => #{
+            adapter => hayata_llm_adapter_mock,
+            model => <<"mock-model">>,
+            provider_config => #{response_mode => text}
+        },
+        decision_policy => fun(Context) ->
+            case maps:get(step, Context) of
+                0 ->
+                    {next, ask_conversation, undefined};
+                1 ->
+                    {finish, maps:get(state, Context)}
+            end
+        end,
+        max_steps => 3
+    },
+
+    with_agent(Config, fun(Agent) ->
+        {ok, _} = hayata_agent:run(Agent, start),
+        await_status(Agent, completed, 100),
+
+        {ok, Result} = hayata_agent:get_result(Agent),
+
+        ?assertEqual(undefined, maps:get(conversation_error, Result)),
+        ?assertEqual(undefined, maps:get(conversation_summary, Result)),
+        ?assertEqual(2, length(maps:get(messages, Result))),
+        ?assertMatch(
+            #{finish_reason := stop},
+            maps:get(response, Result)
+        ),
+        ?assertEqual(1, maps:get(conversation_iterations, Result))
+    end).
+
 conversation_memory_test_config(Enabled) ->
     #{
         id => make_ref(),
