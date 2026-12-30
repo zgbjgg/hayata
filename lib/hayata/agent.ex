@@ -20,7 +20,8 @@ defmodule Hayata.Agent do
           optional(:execution_timeout) => pos_integer(),
           optional(:llm) => map(),
           optional(:conversation_memory) => boolean(),
-          optional(:rag_config) => map()
+          optional(:rag_config) => map(),
+          optional(:conversation) => map()
         }
 
   @doc """

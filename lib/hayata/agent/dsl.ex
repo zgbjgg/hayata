@@ -44,6 +44,7 @@ defmodule Hayata.Agent.DSL do
       execution_timeout: nil,
       llm: nil,
       conversation_memory: nil,
+      conversation: nil,
       rag_config: nil
     }
 
@@ -146,6 +147,10 @@ defmodule Hayata.Agent.DSL do
     steps = parse_decision_block(body)
 
     Map.put(definition, :decision, steps)
+  end
+
+  defp parse_agent_expression({:conversation, _metadata, [value]}, definition) do
+    Map.put(definition, :conversation, value)
   end
 
   defp parse_agent_expression(expression, _definition) do
@@ -391,6 +396,7 @@ defmodule Hayata.Agent.DSL do
       |> maybe_add(:llm, definition.llm)
       |> maybe_add(:conversation_memory, definition.conversation_memory)
       |> maybe_add(:rag_config, definition.rag_config)
+      |> maybe_add(:conversation, definition.conversation)
 
     {:%{}, [], config_entries}
   end
