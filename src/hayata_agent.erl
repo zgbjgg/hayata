@@ -697,7 +697,7 @@ validate_conversation_config(Config) ->
         {ok, ConversationConfig} when is_map(ConversationConfig) ->
             case hayata_conversation:validate_options(ConversationConfig) of
                 ok ->
-                    ok;
+                    validate_conversation_budget(ConversationConfig);
                 {error, Reason} ->
                     {error, {invalid_conversation_config, Reason}}
             end;
@@ -2762,3 +2762,14 @@ merge_options(Global, Overrides) ->
         Global,
         Overrides
     ).
+
+-spec validate_conversation_budget(map()) -> ok | {error, term()}.
+validate_conversation_budget(ConversationConfig) ->
+    case hayata_token_budget:validate_budget(
+        maps:get(budget, ConversationConfig)
+    ) of
+        {ok, _, _, _} ->
+            ok;
+        {error, invalid_budget} ->
+            {error, {invalid_conversation_config, invalid_budget}}
+    end.

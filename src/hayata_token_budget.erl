@@ -2,7 +2,8 @@
 
 -export([
     count/2,
-    validate/3
+    validate/3,
+    validate_budget/1
 ]).
 
 -export_type([

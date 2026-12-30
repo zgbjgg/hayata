@@ -6136,6 +6136,39 @@ conversation_merges_nested_options_test() ->
         )
     end).
 
+conversation_config_rejects_incomplete_budget_test() ->
+    Budgets = [
+        #{
+            context_window_tokens => 128000,
+            max_output_tokens => 8192
+        },
+        #{
+            context_window_tokens => 128000,
+            safety_margin_tokens => 1024
+        },
+        #{
+            max_output_tokens => 8192,
+            safety_margin_tokens => 1024
+        }
+    ],
+
+    lists:foreach(
+        fun(Budget) ->
+            Config = #{
+                strategy => summarize,
+                budget => Budget
+            },
+
+            ?assertEqual(
+                {error, {invalid_conversation_config, invalid_budget}},
+                hayata_agent:validate_conversation_config(#{
+                    conversation => Config
+                })
+            )
+        end,
+        Budgets
+    ).
+
 conversation_memory_test_config(Enabled) ->
     #{
         id => make_ref(),
