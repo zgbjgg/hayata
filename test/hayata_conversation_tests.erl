@@ -682,6 +682,71 @@ run_updates_token_budget_after_tool_execution_test() ->
     ?assertEqual(undefined, maps:get(conversation_error, Result)),
     ?assertEqual(2, maps:get(conversation_iterations, Result)).
 
+
+run_preserves_tool_trace_when_follow_up_llm_fails_test() ->
+    Question = user_message(<<"Search for information.">>),
+
+    Tool = #{
+        name => <<"search">>,
+        description => <<"Searches for information.">>,
+        parameters => #{
+            type => object,
+            properties => #{}
+        },
+        handler => fun(_Arguments) ->
+            {ok, #{result => <<"Information found.">>}}
+        end
+    },
+
+    ToolCallResponse = #{
+        message => #{
+            role => assistant,
+            content => [],
+            tool_calls => [
+                #{
+                    id => <<"call_search">>,
+                    name => <<"search">>,
+                    arguments => #{}
+                }
+            ]
+        },
+        finish_reason => tool_calls
+    },
+
+    LLM = fun(Request) ->
+        case length(maps:get(messages, Request)) of
+            1 ->
+                {ok, ToolCallResponse};
+            _ ->
+                {error, provider_unavailable}
+        end
+    end,
+
+    Result = hayata_conversation:run(
+        LLM,
+        #{},
+        [],
+        Question,
+        options(#{tools => [Tool]})
+    ),
+
+    [Question, AssistantMessage, ToolMessage] =
+        maps:get(messages, Result),
+
+    ?assertEqual(assistant, maps:get(role, AssistantMessage)),
+    ?assertEqual(tool, maps:get(role, ToolMessage)),
+    ?assertEqual(
+        <<"call_search">>,
+        maps:get(tool_call_id, ToolMessage)
+    ),
+    ?assertEqual(
+        {llm_failed, provider_unavailable},
+        maps:get(conversation_error, Result)
+    ),
+    ?assertEqual(undefined, maps:get(response, Result)),
+    ?assertEqual(2, maps:get(conversation_iterations, Result)),
+    ?assert(is_map(maps:get(conversation_budget, Result))).
+
 -spec options() -> map().
 options() ->
     options(#{}).
