@@ -357,6 +357,7 @@ run_preserves_new_summary_when_budget_validation_fails_test() ->
     ],
     Question = user_message(<<"New question">>),
     PreviousSummary = <<"Previous summary.">>,
+    UpdatedSummary = binary:copy(<<"Updated summary ">>, 100),
 
     LLM = fun(Request) ->
         Messages = maps:get(messages, Request),
@@ -368,7 +369,7 @@ run_preserves_new_summary_when_budget_validation_fails_test() ->
             Messages
         ) of
             true ->
-                {ok, response(<<"Updated summary.">>)};
+                {ok, response(UpdatedSummary)};
             false ->
                 error(unexpected_conversation_request)
         end
@@ -384,15 +385,15 @@ run_preserves_new_summary_when_budget_validation_fails_test() ->
             max_turns => 1,
             conversation_summary => PreviousSummary,
             budget => #{
-                context_window_tokens => 100,
-                max_output_tokens => 90,
-                safety_margin_tokens => 5
+                context_window_tokens => 300,
+                max_output_tokens => 100,
+                safety_margin_tokens => 50
             }
         })
     ),
 
     ?assertEqual(
-        <<"Updated summary.">>,
+        UpdatedSummary,
         maps:get(conversation_summary, Result)
     ),
     ?assertEqual(
@@ -746,6 +747,59 @@ run_preserves_tool_trace_when_follow_up_llm_fails_test() ->
     ?assertEqual(undefined, maps:get(response, Result)),
     ?assertEqual(2, maps:get(conversation_iterations, Result)),
     ?assert(is_map(maps:get(conversation_budget, Result))).
+
+run_rejects_summarization_when_budget_is_exceeded_test() ->
+    PreviousSummary = <<"Existing valid summary.">>,
+    History = [
+        user_message(<<"Old question">>),
+        assistant_message(<<"Old answer">>),
+        user_message(<<"Recent question">>),
+        assistant_message(<<"Recent answer">>)
+    ],
+    Question = user_message(<<"New question">>),
+    Parent = self(),
+
+    LLM = fun(_Request) ->
+        Parent ! llm_was_called,
+        error(unexpected_llm_call)
+    end,
+
+    Result = hayata_conversation:run(
+        LLM,
+        #{},
+        History,
+        Question,
+        options(#{
+            strategy => summarize,
+            max_turns => 1,
+            conversation_summary => PreviousSummary,
+            budget => #{
+                context_window_tokens => 100,
+                max_output_tokens => 50,
+                safety_margin_tokens => 25
+            }
+        })
+    ),
+
+    ?assertEqual(
+        PreviousSummary,
+        maps:get(conversation_summary, Result)
+    ),
+    ?assertEqual(
+        History ++ [Question],
+        maps:get(messages, Result)
+    ),
+    ?assertMatch(
+        {summarization_failed, {context_window_exceeded, _}},
+        maps:get(conversation_error, Result)
+    ),
+
+    receive
+        llm_was_called ->
+            error(llm_should_not_have_been_called)
+    after 0 ->
+        ok
+    end.
 
 -spec options() -> map().
 options() ->

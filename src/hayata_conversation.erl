@@ -135,12 +135,15 @@ summarize_history(
     Options
 ) ->
     ToSummarize = maps:get(to_summarize, Selection, []),
+    Budget = maps:get(budget, Options),
 
     case summarize_if_needed(
         LLM,
+        LLMConfig,
         PreviousSummary,
         ToSummarize,
-        maps:get(summarization, Options, #{})
+        maps:get(summarization, Options, #{}),
+        Budget
     ) of
         {ok, Summary} ->
             prepare_request(
@@ -163,18 +166,36 @@ summarize_history(
 
 -spec summarize_if_needed(
     function(),
+    map(),
     binary() | undefined,
     [map()],
+    map(),
     map()
 ) -> {ok, binary() | undefined} | {error, term()}.
-summarize_if_needed(_LLM, Summary, [], _Options) ->
+summarize_if_needed(
+    _LLM,
+    _LLMConfig,
+    Summary,
+    [],
+    _Options,
+    _Budget
+) ->
     {ok, Summary};
-summarize_if_needed(LLM, PreviousSummary, Messages, Options) ->
+summarize_if_needed(
+    LLM,
+    LLMConfig,
+    PreviousSummary,
+    Messages,
+    Options,
+    Budget
+) ->
     hayata_summarizer:summarize(
         LLM,
+        LLMConfig,
         PreviousSummary,
         Messages,
-        Options
+        Options,
+        Budget
     ).
 
 -spec prepare_request(
