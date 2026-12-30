@@ -675,7 +675,7 @@ This is not a vector or semantic memory system and does not independently guaran
 
 ## Conversation Management
 
-Conversation Management provides configurable handling of conversation messages when nodes invoke the LLM through `context.hayata_conversation`.
+Conversation Management provides configurable handling of conversation messages when nodes invoke the LLM through `context.hayata_conversation` or `context.hayata_conversation_default`.
 
 Configure it globally in the agent DSL:
 
@@ -746,7 +746,7 @@ Token counting uses estimates rather than provider-specific exact tokenization.
 
 ### Using Conversation from a node
 
-When an LLM and global conversation configuration are available, nodes receive `context.hayata_conversation`.
+When an LLM and global conversation configuration are available, nodes receive `context.hayata_conversation` and `context.hayata_conversation_default`.
 
 The default capability accepts the current messages and a normalized question:
 
@@ -761,7 +761,7 @@ node "answer", context do
     ]
   }
 
-  context.hayata_conversation.(messages, question)
+  context.hayata_conversation_default.(messages, question)
 end
 ```
 
