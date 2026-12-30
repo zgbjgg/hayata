@@ -6169,6 +6169,59 @@ conversation_config_rejects_incomplete_budget_test() ->
         Budgets
     ).
 
+conversation_default_is_not_available_without_global_config_test() ->
+    Config = #{
+        id => make_ref(),
+        state => #{},
+        nodes => #{
+            check_conversation => fun(Context) ->
+                Conversation = maps:get(
+                    hayata_conversation,
+                    Context,
+                    undefined
+                ),
+                #{
+                    conversation_default_available => maps:is_key(
+                        hayata_conversation_default,
+                        Context
+                    ),
+                    conversation_available => is_function(
+                        Conversation,
+                        3
+                    )
+                }
+            end
+        },
+        llm => #{
+            adapter => hayata_llm_adapter_mock,
+            model => <<"mock-model">>,
+            provider_config => #{response_mode => text}
+        },
+        decision_policy => fun(Context) ->
+            case maps:get(step, Context) of
+                0 -> {next, check_conversation, undefined};
+                1 -> {finish, maps:get(state, Context)}
+            end
+        end,
+        max_steps => 3
+    },
+
+    with_agent(Config, fun(Agent) ->
+        {ok, _} = hayata_agent:run(Agent, start),
+        await_terminal_status(Agent, 300),
+
+        {ok, Result} = hayata_agent:get_result(Agent),
+
+        ?assertEqual(
+            false,
+            maps:get(conversation_default_available, Result)
+        ),
+        ?assertEqual(
+            true,
+            maps:get(conversation_available, Result)
+        )
+    end).
+
 conversation_memory_test_config(Enabled) ->
     #{
         id => make_ref(),
