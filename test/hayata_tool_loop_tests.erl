@@ -1102,6 +1102,46 @@ run_with_trace_preserves_latest_validation_result_test() ->
         maps:get(validation_result, Result)
     ).
 
+run_with_trace_preserves_latest_validation_result_across_iterations_test() ->
+    Question = #{
+        role => user,
+        content => [#{type => text, text => <<"Weather?">>}]
+    },
+    FirstResult = #{input_tokens => 250, source => estimated},
+    LatestResult = #{input_tokens => 500, source => estimated},
+    ValidationCount = make_ref(),
+
+    Validator = fun(_Request) ->
+        case get(ValidationCount) of
+            undefined ->
+                put(ValidationCount, 1),
+                {ok, FirstResult};
+            _ ->
+                {ok, LatestResult}
+        end
+    end,
+
+    LLM = fun(Request) ->
+        case length(maps:get(messages, Request)) of
+            1 -> {ok, tool_call_response()};
+            3 -> {ok, tool_call_response()};
+            _ -> {ok, text_response(<<"Done.">>)}
+        end
+    end,
+
+    {ok, Result} = hayata_tool_loop:run_with_trace(
+        LLM,
+        #{messages => [Question]},
+        [weather_tool()],
+        4,
+        Validator
+    ),
+
+    ?assertEqual(
+        LatestResult,
+        maps:get(validation_result, Result)
+    ).
+
 -spec request() -> map().
 request() ->
     #{

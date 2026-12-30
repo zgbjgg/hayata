@@ -549,9 +549,18 @@ validate_request(Validator, Request) ->
 attach_validation_result({ok, Result}, undefined) ->
     {ok, Result};
 attach_validation_result({ok, Result}, ValidationResult) ->
-    {ok, Result#{validation_result => ValidationResult}};
+    case maps:is_key(validation_result, Result) of
+        true ->
+            {ok, Result};
+        false ->
+            {ok, Result#{validation_result => ValidationResult}}
+    end;
 attach_validation_result({error, Reason, Trace}, undefined) ->
     {error, Reason, Trace};
 attach_validation_result({error, Reason, Trace}, ValidationResult) ->
-    {error, Reason, Trace#{validation_result => ValidationResult}}.
-
+    case maps:is_key(validation_result, Trace) of
+        true ->
+            {error, Reason, Trace};
+        false ->
+            {error, Reason, Trace#{validation_result => ValidationResult}}
+    end.

@@ -284,8 +284,8 @@ execute_request(
             UpdatedRequest,
             Budget
         ) of
-            {ok, _UpdatedBudgetResult} ->
-                ok;
+            {ok, UpdatedBudgetResult} ->
+                {ok, UpdatedBudgetResult};
             {error, Reason} ->
                 {error, Reason}
         end
@@ -299,19 +299,29 @@ execute_request(
         Validator
     ) of
         {ok, Result} ->
+            FinalBudgetResult = maps:get(
+                validation_result,
+                Result,
+                BudgetResult
+            ),
             success_state(
                 Messages,
                 Result,
                 Summary,
-                BudgetResult
+                FinalBudgetResult
             );
         {error, Reason, Trace} ->
+            FinalBudgetResult = maps:get(
+                validation_result,
+                Trace,
+                BudgetResult
+            ),
             partial_error_state(
                 Messages,
                 Question,
                 Summary,
                 Trace,
-                BudgetResult,
+                FinalBudgetResult,
                 Reason
             )
     end.
