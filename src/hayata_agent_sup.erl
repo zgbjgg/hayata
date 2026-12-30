@@ -168,7 +168,6 @@ start_nodes(NodeSupPid, AgentId, [{NodeId, _NodeFun} | Rest]) ->
             {error, {node_start_failed, NodeId, Reason}}
     end.
 
-
 -spec start_agent(pid(), config()) -> ok | {error, term()}.
 start_agent(SupPid, Config) ->
     case node_supervisor(SupPid) of
@@ -186,14 +185,28 @@ start_agent(SupPid, Config) ->
                 ),
                 max_steps => maps:get(max_steps, Config, 10),
                 execution_timeout => maps:get(execution_timeout, Config, 3000),
-                execution_starter => maps:get(execution_starter, Config, fun hayata_node:start_execution/6),
+                execution_starter => maps:get(
+                    execution_starter,
+                    Config,
+                    fun hayata_node:start_execution/6
+                ),
                 llm => maps:get(llm, Config, undefined),
-                conversation_memory => maps:get(conversation_memory, Config, false),
+                conversation_memory => maps:get(
+                    conversation_memory,
+                    Config,
+                    false
+                ),
                 rag_config => maps:get(rag_config, Config, undefined)
             },
+            FinalAgentConfig = case maps:find(conversation, Config) of
+                {ok, ConversationConfig} ->
+                    maps:put(conversation, ConversationConfig, AgentConfig);
+                error ->
+                    AgentConfig
+            end,
             ChildSpec = #{
                 id => hayata_agent,
-                start => {hayata_agent, start_link, [AgentConfig]},
+                start => {hayata_agent, start_link, [FinalAgentConfig]},
                 restart => temporary,
                 shutdown => 5000,
                 type => worker,

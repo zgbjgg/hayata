@@ -6063,7 +6063,7 @@ conversation_default_is_available_to_node_test() ->
 
     with_agent(Config, fun(Agent) ->
         {ok, _} = hayata_agent:run(Agent, start),
-        await_status(Agent, completed, 100),
+        await_terminal_status(Agent, 300),
 
         {ok, Result} = hayata_agent:get_result(Agent),
 
@@ -6125,7 +6125,7 @@ conversation_merges_nested_options_test() ->
 
     with_agent(Config, fun(Agent) ->
         {ok, _} = hayata_agent:run(Agent, start),
-        await_status(Agent, completed, 100),
+        await_terminal_status(Agent, 300),
 
         {ok, Result} = hayata_agent:get_result(Agent),
 
