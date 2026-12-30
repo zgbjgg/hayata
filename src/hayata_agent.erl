@@ -2536,6 +2536,7 @@ maybe_add_llm(
     AgentPid,
     #agent_state{
         llm_config = LLMConfig,
+        conversation_config = ConversationConfig,
         invocation_id = InvocationId,
         stream_enabled = StreamEnabled
     }
@@ -2578,36 +2579,53 @@ maybe_add_llm(
             MaxIterations
         )
     end,
-    ContextWithLLM = maps:put(hayata_llm, LLM, Context),
-    ContextWithStream = maps:put(
-        hayata_llm_stream,
-        LLMStream,
-        ContextWithLLM
-    ),
-    Conversation = fun(Messages, Question, Options) ->
-        ConversationOptions = maps:put(
+    Conversation = fun(Messages, Question, Overrides) ->
+        ConversationOptions = merge_options(
+            conversation_config_options(ConversationConfig),
+            Overrides
+        ),
+        OptionsWithSummary = maps:put(
             conversation_summary,
             maps:get(conversation_summary, Context, undefined),
-            Options
+            ConversationOptions
         ),
         hayata_conversation:run(
             LLM,
             LLMConfig,
             Messages,
             Question,
-            ConversationOptions
+            OptionsWithSummary
         )
     end,
+    ConversationDefault = fun(Messages, Question) ->
+        Conversation(Messages, Question, #{})
+    end,
+    ContextWithLLM = maps:put(hayata_llm, LLM, Context),
+    ContextWithStream = maps:put(
+        hayata_llm_stream,
+        LLMStream,
+        ContextWithLLM
+    ),
     ContextWithToolLoop = maps:put(
         hayata_tool_loop,
         ToolLoop,
         ContextWithStream
     ),
-    maps:put(
+    ContextWithConversation = maps:put(
         hayata_conversation,
         Conversation,
         ContextWithToolLoop
-    ).
+    ),
+    case ConversationConfig of
+        Config when is_map(Config) ->
+            maps:put(
+                hayata_conversation_default,
+                ConversationDefault,
+                ContextWithConversation
+            );
+        _ ->
+            ContextWithConversation
+    end.
 
 -spec active_node_execution(atom(), reference(), term()) -> boolean().
 active_node_execution(
@@ -2718,3 +2736,29 @@ maybe_add_rag(
     #agent_state{rag_function = Rag}
 ) when is_function(Rag, 2) ->
     maps:put(hayata_rag, Rag, Context).
+
+-spec conversation_config_options(undefined | map()) -> map().
+conversation_config_options(undefined) ->
+    #{};
+conversation_config_options(Config) when is_map(Config) ->
+    Config.
+
+-spec merge_options(map(), map()) -> map().
+merge_options(Global, Overrides) ->
+    maps:fold(
+        fun(Key, OverrideValue, Acc) ->
+            case maps:find(Key, Acc) of
+                {ok, GlobalValue}
+                        when is_map(GlobalValue), is_map(OverrideValue) ->
+                    maps:put(
+                        Key,
+                        merge_options(GlobalValue, OverrideValue),
+                        Acc
+                    );
+                _ ->
+                    maps:put(Key, OverrideValue, Acc)
+            end
+        end,
+        Global,
+        Overrides
+    ).
