@@ -522,6 +522,87 @@ run_rejects_context_window_exceeded_by_tools_test() ->
         ok
     end.
 
+run_rejects_context_window_exceeded_after_tool_execution_test() ->
+    Question = user_message(<<"Question">>),
+    Parent = self(),
+
+    Tool = #{
+        name => <<"search">>,
+        description => <<"Searches for information.">>,
+        parameters => #{
+            type => object,
+            properties => #{}
+        },
+        handler => fun(_Arguments) ->
+            {ok, #{result => binary:copy(<<"x">>, 4000)}}
+        end
+    },
+
+    ToolCallResponse = #{
+        message => #{
+            role => assistant,
+            content => [],
+            tool_calls => [
+                #{
+                    id => <<"call_search">>,
+                    name => <<"search">>,
+                    arguments => #{}
+                }
+            ]
+        },
+        finish_reason => tool_calls
+    },
+
+    LLM = fun(_Request) ->
+        Parent ! llm_was_called,
+        {ok, ToolCallResponse}
+    end,
+
+    Result = hayata_conversation:run(
+        LLM,
+        #{},
+        [],
+        Question,
+        options(#{
+            tools => [Tool],
+            budget => #{
+                context_window_tokens => 512,
+                max_output_tokens => 128,
+                safety_margin_tokens => 32
+            }
+        })
+    ),
+
+    ?assertMatch(
+        {context_window_exceeded, _},
+        maps:get(conversation_error, Result)
+    ),
+    ?assertEqual(undefined, maps:get(response, Result)),
+
+    [Question, AssistantMessage, ToolMessage] =
+        maps:get(messages, Result),
+
+    ?assertEqual(assistant, maps:get(role, AssistantMessage)),
+    ?assertEqual(tool, maps:get(role, ToolMessage)),
+    ?assertEqual(
+        <<"call_search">>,
+        maps:get(tool_call_id, ToolMessage)
+    ),
+
+    receive
+        llm_was_called ->
+            ok
+    after 1000 ->
+        error(first_llm_call_not_received)
+    end,
+
+    receive
+        llm_was_called ->
+            error(second_llm_call_should_not_have_been_made)
+    after 0 ->
+        ok
+    end.
+
 -spec options() -> map().
 options() ->
     options(#{}).

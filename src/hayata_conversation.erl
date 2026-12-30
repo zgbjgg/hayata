@@ -213,6 +213,7 @@ prepare_request(
                 {ok, BudgetResult} ->
                     execute_request(
                         LLM,
+                        LLMConfig,
                         Messages,
                         Question,
                         Summary,
@@ -255,6 +256,7 @@ add_summary(_Summary, Messages) ->
 
 -spec execute_request(
     function(),
+    map(),
     [map()],
     map(),
     binary() | undefined,
@@ -264,6 +266,7 @@ add_summary(_Summary, Messages) ->
 ) -> map().
 execute_request(
     LLM,
+    LLMConfig,
     Messages,
     Question,
     Summary,
@@ -273,12 +276,27 @@ execute_request(
 ) ->
     Tools = maps:get(tools, Options, []),
     MaxIterations = maps:get(max_tool_iterations, Options, 5),
+    Budget = maps:get(budget, Options),
+
+    Validator = fun(UpdatedRequest) ->
+        case hayata_token_budget:validate(
+            LLMConfig,
+            UpdatedRequest,
+            Budget
+        ) of
+            {ok, _UpdatedBudgetResult} ->
+                ok;
+            {error, Reason} ->
+                {error, Reason}
+        end
+    end,
 
     case hayata_tool_loop:run_with_trace(
         LLM,
         Request,
         Tools,
-        MaxIterations
+        MaxIterations,
+        Validator
     ) of
         {ok, Result} ->
             success_state(
