@@ -2,7 +2,8 @@
 
 -export([
     summarize/3,
-    summarize/4
+    summarize/4,
+    summarize/6
 ]).
 
 -define(DEFAULT_SYSTEM_PROMPT,
@@ -51,6 +52,62 @@ summarize(LLM, PreviousSummary, Messages, Options)
             {error, Reason}
     end;
 summarize(_LLM, _PreviousSummary, _Messages, _Options) ->
+    {error, invalid_request}.
+
+-spec summarize(
+    function(),
+    map(),
+    binary() | undefined,
+    [map()],
+    map(),
+    map()
+) -> {ok, binary()} | {error, term()}.
+summarize(
+    LLM,
+    LLMConfig,
+    PreviousSummary,
+    Messages,
+    Options,
+    Budget
+) when is_function(LLM, 1),
+       is_map(LLMConfig),
+       is_list(Messages),
+       is_map(Options),
+       is_map(Budget) ->
+    case validate_input(PreviousSummary, Messages) of
+        ok ->
+            case Messages of
+                [] ->
+                    {ok, PreviousSummary};
+                _ ->
+                    Request = build_request(
+                        PreviousSummary,
+                        Messages,
+                        Options
+                    ),
+
+                    case hayata_token_budget:validate(
+                        LLMConfig,
+                        Request,
+                        Budget
+                    ) of
+                        {ok, _BudgetResult} ->
+                            generate_summary(LLM, Request);
+                        {error, Reason} ->
+                            {error, Reason}
+                    end
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end;
+summarize(
+    _LLM,
+    _LLMConfig,
+    _PreviousSummary,
+    _Messages,
+    _Options,
+    _Budget
+) ->
     {error, invalid_request}.
 
 -spec validate_input(binary() | undefined, [map()]) ->

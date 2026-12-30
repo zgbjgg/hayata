@@ -202,6 +202,71 @@ summarize_supports_custom_system_prompt_test() ->
         error(custom_prompt_not_received)
     end.
 
+summarize_rejects_request_exceeding_budget_test() ->
+    LLM = fun(_Request) ->
+        error(llm_should_not_be_called)
+    end,
+
+    Budget = #{
+        context_window_tokens => 100,
+        max_output_tokens => 50,
+        safety_margin_tokens => 25
+    },
+
+    Result = hayata_summarizer:summarize(
+        LLM,
+        #{},
+        undefined,
+        [
+            user_message(binary:copy(<<"Large message ">>, 100))
+        ],
+        #{},
+        Budget
+    ),
+
+    ?assertMatch(
+        {error, {
+            context_window_exceeded,
+            _
+        }},
+        Result
+    ).
+
+summarize_accepts_request_within_budget_test() ->
+    Parent = self(),
+
+    LLM = fun(Request) ->
+        Parent ! {llm_request, Request},
+        {ok, response(<<"Valid summary.">>)}
+    end,
+
+    Budget = #{
+        context_window_tokens => 1000,
+        max_output_tokens => 100,
+        safety_margin_tokens => 50
+    },
+
+    Result = hayata_summarizer:summarize(
+        LLM,
+        #{},
+        undefined,
+        [user_message(<<"Small message">>)],
+        #{},
+        Budget
+    ),
+
+    ?assertEqual(
+        {ok, <<"Valid summary.">>},
+        Result
+    ),
+
+    receive
+        {llm_request, Request} ->
+            ?assertEqual(2, length(maps:get(messages, Request)))
+    after 1000 ->
+        error(llm_request_not_received)
+    end.
+
 -spec response(binary()) -> map().
 response(Text) ->
     #{
