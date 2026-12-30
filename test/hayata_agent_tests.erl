@@ -5970,6 +5970,59 @@ conversation_returns_state_update_test() ->
         ?assertEqual(1, maps:get(conversation_iterations, Result))
     end).
 
+conversation_config_accepts_valid_options_test() ->
+    Config = #{
+        strategy => summarize,
+        max_turns => 10,
+        max_tool_iterations => 5,
+        budget => #{
+            context_window_tokens => 128000,
+            max_output_tokens => 8192,
+            safety_margin_tokens => 1024
+        },
+        tools => [],
+        summarization => #{}
+    },
+
+    ?assertEqual(
+        ok,
+        hayata_conversation:validate_options(Config)
+    ).
+
+conversation_config_rejects_non_map_test() ->
+    ?assertEqual(
+        {error, invalid_conversation_config},
+        hayata_agent:validate_conversation_config(#{conversation => invalid})
+    ).
+
+conversation_config_rejects_invalid_strategy_test() ->
+    Config = #{
+        strategy => invalid_strategy,
+        budget => #{}
+    },
+
+    ?assertEqual(
+        {error, {invalid_conversation_config, invalid_options}},
+        hayata_agent:validate_conversation_config(#{conversation => Config})
+    ).
+
+conversation_config_rejects_missing_budget_test() ->
+    Config = #{
+        strategy => summarize,
+        max_turns => 10
+    },
+
+    ?assertEqual(
+        {error, {invalid_conversation_config, invalid_options}},
+        hayata_agent:validate_conversation_config(#{conversation => Config})
+    ).
+
+conversation_config_is_optional_test() ->
+    ?assertEqual(
+        ok,
+        hayata_agent:validate_conversation_config(#{})
+    ).
+
 conversation_memory_test_config(Enabled) ->
     #{
         id => make_ref(),

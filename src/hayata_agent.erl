@@ -23,6 +23,10 @@
     code_change/3
 ]).
 
+-ifdef(TEST).
+-export([validate_conversation_config/1]).
+-endif.
+
 -record(agent_state, {
     id,
     status = ready,
@@ -49,6 +53,7 @@
     stream_sequence = 0,
     llm_config = undefined,
     conversation_memory = false,
+    conversation_config = undefined,
     rag_function = undefined,
     pending_intervention = undefined,
     pending_interventions = #{}
@@ -61,7 +66,8 @@
     decision_policy => function(),
     state => map(),
     max_steps => pos_integer(),
-    conversation_memory => boolean()
+    conversation_memory => boolean(),
+    conversation => map()
 }.
 
 %% @doc Starts an agent coordinator.
@@ -157,6 +163,7 @@ init(Config) ->
                 ),
                 llm_config = maps:get(llm, Config, undefined),
                 conversation_memory = maps:get(conversation_memory, Config, false),
+                conversation_config = maps:get(conversation, Config, undefined),
                 rag_function = build_rag_function(maps:get(rag_config, Config, undefined))
             },
             {ok, restore_invocation_state(State)};
@@ -637,9 +644,14 @@ validate_agent_config(Config, Nodes) ->
         ok ->
             case validate_conversation_memory(Config) of
                 ok ->
-                    case validate_llm_config(Config) of
+                    case validate_conversation_config(Config) of
                         ok ->
-                            validate_rag_config(Config);
+                            case validate_llm_config(Config) of
+                                ok ->
+                                    validate_rag_config(Config);
+                                {error, _Reason} = Error ->
+                                    Error
+                            end;
                         {error, _Reason} = Error ->
                             Error
                     end;
@@ -675,6 +687,22 @@ validate_llm_config(Config) ->
                 {error, Reason} ->
                     {error, {invalid_llm_config, Reason}}
             end
+    end.
+
+-spec validate_conversation_config(map()) -> ok | {error, term()}.
+validate_conversation_config(Config) ->
+    case maps:find(conversation, Config) of
+        error ->
+            ok;
+        {ok, ConversationConfig} when is_map(ConversationConfig) ->
+            case hayata_conversation:validate_options(ConversationConfig) of
+                ok ->
+                    ok;
+                {error, Reason} ->
+                    {error, {invalid_conversation_config, Reason}}
+            end;
+        {ok, _ConversationConfig} ->
+            {error, invalid_conversation_config}
     end.
 
 -spec prepare_invocation(#agent_state{}) -> ok | {error, term()}.
