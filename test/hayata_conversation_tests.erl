@@ -603,6 +603,85 @@ run_rejects_context_window_exceeded_after_tool_execution_test() ->
         ok
     end.
 
+run_updates_token_budget_after_tool_execution_test() ->
+    Parent = self(),
+    Question = user_message(<<"Search for information.">>),
+
+    Tool = #{
+        name => <<"search">>,
+        description => <<"Searches for information.">>,
+        parameters => #{
+            type => object,
+            properties => #{}
+        },
+        handler => fun(_Arguments) ->
+            {ok, #{
+                result => binary:copy(<<"tool result ">>, 100)
+            }}
+        end
+    },
+
+    ToolCallResponse = #{
+        message => #{
+            role => assistant,
+            content => [],
+            tool_calls => [
+                #{
+                    id => <<"call_search">>,
+                    name => <<"search">>,
+                    arguments => #{}
+                }
+            ]
+        },
+        finish_reason => tool_calls
+    },
+
+    LLM = fun(Request) ->
+        case length(maps:get(messages, Request)) of
+            1 ->
+                {ok, ToolCallResponse};
+            _ ->
+                Parent ! {updated_request, Request},
+                {ok, response(<<"Search completed.">>)}
+        end
+    end,
+
+    Options = options(#{tools => [Tool]}),
+
+    Result = hayata_conversation:run(
+        LLM,
+        #{},
+        [],
+        Question,
+        Options
+    ),
+
+    receive
+        {updated_request, UpdatedRequest} ->
+            {ok, ExpectedBudget} = hayata_token_budget:validate(
+                #{},
+                UpdatedRequest,
+                maps:get(budget, Options)
+            ),
+
+            ActualBudget = maps:get(conversation_budget, Result),
+
+            ?assertEqual(ExpectedBudget, ActualBudget),
+            ?assert(
+                maps:get(input_tokens, ActualBudget) >
+                    maps:get(input_tokens, initial_budget(
+                        Question,
+                        Tool,
+                        Options
+                    ))
+            )
+    after 1000 ->
+        error(updated_request_not_received)
+    end,
+
+    ?assertEqual(undefined, maps:get(conversation_error, Result)),
+    ?assertEqual(2, maps:get(conversation_iterations, Result)).
+
 -spec options() -> map().
 options() ->
     options(#{}).
@@ -671,3 +750,18 @@ developer_message(Text) ->
         role => developer,
         content => [#{type => text, text => Text}]
     }.
+
+initial_budget(Question, Tool, Options) ->
+    {ok, Definitions} = hayata_tool:definitions([Tool]),
+    Request = #{
+        messages => [Question],
+        tools => Definitions
+    },
+
+    {ok, BudgetResult} = hayata_token_budget:validate(
+        #{},
+        Request,
+        maps:get(budget, Options)
+    ),
+
+    BudgetResult.
