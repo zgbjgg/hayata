@@ -1067,6 +1067,36 @@ run_with_trace_rejects_user_message_without_content_test() ->
         )
     ).
 
+run_with_trace_preserves_latest_validation_result_test() ->
+    Question = #{
+        role => user,
+        content => [#{type => text, text => <<"Weather?">>}]
+    },
+    ValidationResult = #{
+        input_tokens => 250,
+        available_input_tokens => 1000,
+        source => estimated
+    },
+    Validator = fun(_Request) ->
+        {ok, ValidationResult}
+    end,
+    LLM = fun(_Request) ->
+        {ok, tool_call_response()}
+    end,
+
+    {ok, Result} = hayata_tool_loop:run_with_trace(
+        LLM,
+        #{messages => [Question]},
+        [weather_tool()],
+        3,
+        Validator
+    ),
+
+    ?assertEqual(
+        ValidationResult,
+        maps:get(validation_result, Result)
+    ).
+
 -spec request() -> map().
 request() ->
     #{

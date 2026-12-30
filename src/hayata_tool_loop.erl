@@ -200,6 +200,7 @@ finish_with_trace(Response, Request, Iterations, TurnMessages) ->
     [map()],
     function()
 ) -> {ok, map()} | {error, term(), map()}.
+
 continue_with_tools_trace(
     LLM,
     Request,
@@ -223,8 +224,8 @@ continue_with_tools_trace(
             },
 
             case validate_request(Validator, UpdatedRequest) of
-                ok ->
-                    loop_with_trace(
+                {ok, ValidationResult} ->
+                    Result = loop_with_trace(
                         LLM,
                         UpdatedRequest,
                         Tools,
@@ -233,7 +234,8 @@ continue_with_tools_trace(
                         Iterations,
                         TurnMessages ++ CompletedMessages,
                         Validator
-                    );
+                    ),
+                    attach_validation_result(Result, ValidationResult);
                 {error, Reason} ->
                     trace_error(
                         Reason,
@@ -522,10 +524,14 @@ encode_json(Term) ->
             <<"{\"error\":\"tool_result_not_serializable\"}">>
     end.
 
+-spec validate_request(fun((map()) -> term()), map()) ->
+    {ok, term()} | {error, term()}.
 validate_request(Validator, Request) ->
     try Validator(Request) of
         ok ->
-            ok;
+            {ok, undefined};
+        {ok, ValidationResult} ->
+            {ok, ValidationResult};
         {error, Reason} ->
             {error, Reason};
         _Other ->
@@ -534,3 +540,18 @@ validate_request(Validator, Request) ->
         _:_ ->
             {error, request_validation_failed}
     end.
+
+-spec attach_validation_result(
+    {ok, map()} | {error, term(), map()},
+    term()
+) ->
+    {ok, map()} | {error, term(), map()}.
+attach_validation_result({ok, Result}, undefined) ->
+    {ok, Result};
+attach_validation_result({ok, Result}, ValidationResult) ->
+    {ok, Result#{validation_result => ValidationResult}};
+attach_validation_result({error, Reason, Trace}, undefined) ->
+    {error, Reason, Trace};
+attach_validation_result({error, Reason, Trace}, ValidationResult) ->
+    {error, Reason, Trace#{validation_result => ValidationResult}}.
+
