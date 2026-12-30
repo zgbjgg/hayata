@@ -1,8 +1,8 @@
-
 -module(hayata_conversation).
 
 -export([
-    run/5
+    run/5,
+    validate_options/1
 ]).
 
 -type options() :: #{
@@ -45,17 +45,8 @@ run(_LLM, _LLMConfig, Messages, Question, _Options)
 run(_LLM, _LLMConfig, _Messages, _Question, _Options) ->
     error_state([], undefined, undefined, invalid_request).
 
--spec validate_input(map(), map()) -> ok | {error, term()}.
-validate_input(
-    #{role := user, content := Content},
-    Options
-) when is_list(Content) ->
-    validate_options(Options);
-validate_input(_Question, _Options) ->
-    {error, invalid_question}.
-
 -spec validate_options(map()) -> ok | {error, term()}.
-validate_options(Options) ->
+validate_options(Options) when is_map(Options) ->
     Strategy = maps:get(strategy, Options, summarize),
     MaxTurns = maps:get(max_turns, Options, 10),
     MaxIterations = maps:get(max_tool_iterations, Options, 5),
@@ -77,7 +68,18 @@ validate_options(Options) ->
             ok;
         _ ->
             {error, invalid_options}
-    end.
+    end;
+validate_options(_Options) ->
+    {error, invalid_options}.
+
+-spec validate_input(map(), map()) -> ok | {error, term()}.
+validate_input(
+    #{role := user, content := Content},
+    Options
+) when is_list(Content) ->
+    validate_options(Options);
+validate_input(_Question, _Options) ->
+    {error, invalid_question}.
 
 -spec valid_strategy(term()) -> boolean().
 valid_strategy(Strategy) ->
