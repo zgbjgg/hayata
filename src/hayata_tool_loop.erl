@@ -2,7 +2,8 @@
 
 -export([
     run/4,
-    run_with_trace/4
+    run_with_trace/4,
+    run_with_trace/5
 ]).
 
 %% @doc Runs an LLM interaction loop with controlled tool execution.
@@ -40,14 +41,26 @@ run(_LLM, _Request, _Tools, _MaxIterations) ->
 %% @doc Runs an LLM interaction loop and preserves the completed turn trace.
 -spec run_with_trace(function(), map(), list(), pos_integer()) ->
     {ok, map()} | {error, term(), map()}.
-run_with_trace(_LLM, _Request, _Tools, MaxIterations)
+run_with_trace(LLM, Request, Tools, MaxIterations) ->
+    run_with_trace(
+        LLM,
+        Request,
+        Tools,
+        MaxIterations,
+        fun(_UpdatedRequest) -> ok end
+    ).
+
+-spec run_with_trace(function(), map(), list(), pos_integer(), function()) ->
+    {ok, map()} | {error, term(), map()}.
+run_with_trace(_LLM, _Request, _Tools, MaxIterations, _Validator)
         when not is_integer(MaxIterations);
              MaxIterations =< 0 ->
     {error, invalid_max_iterations, empty_trace()};
-run_with_trace(LLM, Request, Tools, MaxIterations)
+run_with_trace(LLM, Request, Tools, MaxIterations, Validator)
         when is_function(LLM, 1),
              is_map(Request),
-             is_list(Tools) ->
+             is_list(Tools),
+             is_function(Validator, 1) ->
     case maps:get(messages, Request, undefined) of
         Messages when is_list(Messages) ->
             case initial_turn_messages(Messages) of
@@ -61,7 +74,8 @@ run_with_trace(LLM, Request, Tools, MaxIterations)
                                 Definitions,
                                 MaxIterations,
                                 0,
-                                TurnMessages
+                                TurnMessages,
+                                Validator
                             );
                         {error, Reason} ->
                             trace_error(
@@ -77,7 +91,7 @@ run_with_trace(LLM, Request, Tools, MaxIterations)
         _Other ->
             trace_error(invalid_request, [], 0, [])
     end;
-run_with_trace(_LLM, _Request, _Tools, _MaxIterations) ->
+run_with_trace(_LLM, _Request, _Tools, _MaxIterations, _Validator) ->
     trace_error(invalid_request, [], 0, []).
 
 -spec initial_turn_messages([map()]) ->
@@ -98,7 +112,8 @@ initial_turn_messages(Messages) ->
     [map()],
     pos_integer(),
     non_neg_integer(),
-    [map()]
+    [map()],
+    function()
 ) -> {ok, map()} | {error, term(), map()}.
 loop_with_trace(
     LLM,
@@ -107,7 +122,8 @@ loop_with_trace(
     Definitions,
     MaxIterations,
     Iterations,
-    TurnMessages
+    TurnMessages,
+    Validator
 ) ->
     LLMRequest = add_tool_definitions(Request, Definitions),
     CurrentIteration = Iterations + 1,
@@ -139,7 +155,8 @@ loop_with_trace(
                         CurrentIteration,
                         Response,
                         ToolCalls,
-                        TurnMessages
+                        TurnMessages,
+                        Validator
                     );
                 {error, Reason} ->
                     trace_error(
@@ -180,7 +197,8 @@ finish_with_trace(Response, Request, Iterations, TurnMessages) ->
     pos_integer(),
     map(),
     [map()],
-    [map()]
+    [map()],
+    function()
 ) -> {ok, map()} | {error, term(), map()}.
 continue_with_tools_trace(
     LLM,
@@ -191,7 +209,8 @@ continue_with_tools_trace(
     Iterations,
     Response,
     ToolCalls,
-    TurnMessages
+    TurnMessages,
+    Validator
 ) ->
     Messages = maps:get(messages, Request),
     AssistantMessage = maps:get(message, Response),
@@ -202,15 +221,27 @@ continue_with_tools_trace(
             UpdatedRequest = Request#{
                 messages => Messages ++ CompletedMessages
             },
-            loop_with_trace(
-                LLM,
-                UpdatedRequest,
-                Tools,
-                Definitions,
-                MaxIterations,
-                Iterations,
-                TurnMessages ++ CompletedMessages
-            );
+
+            case validate_request(Validator, UpdatedRequest) of
+                ok ->
+                    loop_with_trace(
+                        LLM,
+                        UpdatedRequest,
+                        Tools,
+                        Definitions,
+                        MaxIterations,
+                        Iterations,
+                        TurnMessages ++ CompletedMessages,
+                        Validator
+                    );
+                {error, Reason} ->
+                    trace_error(
+                        Reason,
+                        TurnMessages ++ CompletedMessages,
+                        Iterations,
+                        []
+                    )
+            end;
         {error, Reason} ->
             trace_error(
                 Reason,
@@ -489,4 +520,17 @@ encode_json(Term) ->
     catch
         _:_ ->
             <<"{\"error\":\"tool_result_not_serializable\"}">>
+    end.
+
+validate_request(Validator, Request) ->
+    try Validator(Request) of
+        ok ->
+            ok;
+        {error, Reason} ->
+            {error, Reason};
+        _Other ->
+            {error, invalid_request_validator}
+    catch
+        _:_ ->
+            {error, request_validation_failed}
     end.
