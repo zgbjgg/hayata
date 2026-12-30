@@ -119,6 +119,7 @@ The DSL supports:
 | `execution_timeout` | Invocation timeout in milliseconds; runtime default is 30,000. |
 | `llm` | LLM adapter and model configuration. |
 | `conversation_memory` | Retains the `messages` state entry between invocations. |
+| `conversation` | Configures global Conversation Management options. |
 | `rag_config` | Configures the RAG retriever. |
 
 Node identifiers must be string literals in the DSL. They are converted to atoms at compile time; do not construct them from runtime input.
