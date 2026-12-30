@@ -23,6 +23,10 @@
     code_change/3
 ]).
 
+-ifdef(TEST).
+-export([validate_conversation_config/1]).
+-endif.
+
 -record(agent_state, {
     id,
     status = ready,
@@ -49,6 +53,7 @@
     stream_sequence = 0,
     llm_config = undefined,
     conversation_memory = false,
+    conversation_config = undefined,
     rag_function = undefined,
     pending_intervention = undefined,
     pending_interventions = #{}
@@ -61,7 +66,8 @@
     decision_policy => function(),
     state => map(),
     max_steps => pos_integer(),
-    conversation_memory => boolean()
+    conversation_memory => boolean(),
+    conversation => map()
 }.
 
 %% @doc Starts an agent coordinator.
@@ -157,6 +163,7 @@ init(Config) ->
                 ),
                 llm_config = maps:get(llm, Config, undefined),
                 conversation_memory = maps:get(conversation_memory, Config, false),
+                conversation_config = maps:get(conversation, Config, undefined),
                 rag_function = build_rag_function(maps:get(rag_config, Config, undefined))
             },
             {ok, restore_invocation_state(State)};
@@ -637,9 +644,14 @@ validate_agent_config(Config, Nodes) ->
         ok ->
             case validate_conversation_memory(Config) of
                 ok ->
-                    case validate_llm_config(Config) of
+                    case validate_conversation_config(Config) of
                         ok ->
-                            validate_rag_config(Config);
+                            case validate_llm_config(Config) of
+                                ok ->
+                                    validate_rag_config(Config);
+                                {error, _Reason} = Error ->
+                                    Error
+                            end;
                         {error, _Reason} = Error ->
                             Error
                     end;
@@ -675,6 +687,22 @@ validate_llm_config(Config) ->
                 {error, Reason} ->
                     {error, {invalid_llm_config, Reason}}
             end
+    end.
+
+-spec validate_conversation_config(map()) -> ok | {error, term()}.
+validate_conversation_config(Config) ->
+    case maps:find(conversation, Config) of
+        error ->
+            ok;
+        {ok, ConversationConfig} when is_map(ConversationConfig) ->
+            case hayata_conversation:validate_options(ConversationConfig) of
+                ok ->
+                    validate_conversation_budget(ConversationConfig);
+                {error, Reason} ->
+                    {error, {invalid_conversation_config, Reason}}
+            end;
+        {ok, _ConversationConfig} ->
+            {error, invalid_conversation_config}
     end.
 
 -spec prepare_invocation(#agent_state{}) -> ok | {error, term()}.
@@ -2508,6 +2536,7 @@ maybe_add_llm(
     AgentPid,
     #agent_state{
         llm_config = LLMConfig,
+        conversation_config = ConversationConfig,
         invocation_id = InvocationId,
         stream_enabled = StreamEnabled
     }
@@ -2550,13 +2579,53 @@ maybe_add_llm(
             MaxIterations
         )
     end,
+    Conversation = fun(Messages, Question, Overrides) ->
+        ConversationOptions = merge_options(
+            conversation_config_options(ConversationConfig),
+            Overrides
+        ),
+        OptionsWithSummary = maps:put(
+            conversation_summary,
+            maps:get(conversation_summary, Context, undefined),
+            ConversationOptions
+        ),
+        hayata_conversation:run(
+            LLM,
+            LLMConfig,
+            Messages,
+            Question,
+            OptionsWithSummary
+        )
+    end,
+    ConversationDefault = fun(Messages, Question) ->
+        Conversation(Messages, Question, #{})
+    end,
     ContextWithLLM = maps:put(hayata_llm, LLM, Context),
     ContextWithStream = maps:put(
         hayata_llm_stream,
         LLMStream,
         ContextWithLLM
     ),
-    maps:put(hayata_tool_loop, ToolLoop, ContextWithStream).
+    ContextWithToolLoop = maps:put(
+        hayata_tool_loop,
+        ToolLoop,
+        ContextWithStream
+    ),
+    ContextWithConversation = maps:put(
+        hayata_conversation,
+        Conversation,
+        ContextWithToolLoop
+    ),
+    case ConversationConfig of
+        Config when is_map(Config) ->
+            maps:put(
+                hayata_conversation_default,
+                ConversationDefault,
+                ContextWithConversation
+            );
+        _ ->
+            ContextWithConversation
+    end.
 
 -spec active_node_execution(atom(), reference(), term()) -> boolean().
 active_node_execution(
@@ -2588,8 +2657,11 @@ invocation_initial_state(
         state = CurrentState
     }
 ) ->
-    Messages = maps:with([messages], CurrentState),
-    maps:merge(InitialState, Messages);
+    ConversationState = maps:with(
+        [messages, conversation_summary],
+        CurrentState
+    ),
+    maps:merge(InitialState, ConversationState);
 invocation_initial_state(#agent_state{initial_state = InitialState}) ->
     InitialState.
 
@@ -2664,3 +2736,40 @@ maybe_add_rag(
     #agent_state{rag_function = Rag}
 ) when is_function(Rag, 2) ->
     maps:put(hayata_rag, Rag, Context).
+
+-spec conversation_config_options(undefined | map()) -> map().
+conversation_config_options(undefined) ->
+    #{};
+conversation_config_options(Config) when is_map(Config) ->
+    Config.
+
+-spec merge_options(map(), map()) -> map().
+merge_options(Global, Overrides) ->
+    maps:fold(
+        fun(Key, OverrideValue, Acc) ->
+            case maps:find(Key, Acc) of
+                {ok, GlobalValue}
+                        when is_map(GlobalValue), is_map(OverrideValue) ->
+                    maps:put(
+                        Key,
+                        merge_options(GlobalValue, OverrideValue),
+                        Acc
+                    );
+                _ ->
+                    maps:put(Key, OverrideValue, Acc)
+            end
+        end,
+        Global,
+        Overrides
+    ).
+
+-spec validate_conversation_budget(map()) -> ok | {error, term()}.
+validate_conversation_budget(ConversationConfig) ->
+    case hayata_token_budget:validate_budget(
+        maps:get(budget, ConversationConfig)
+    ) of
+        {ok, _, _, _} ->
+            ok;
+        {error, invalid_budget} ->
+            {error, {invalid_conversation_config, invalid_budget}}
+    end.

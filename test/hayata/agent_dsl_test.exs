@@ -86,6 +86,19 @@ defmodule Hayata.AgentDSLTest do
 
       conversation_memory(true)
 
+      conversation(%{
+        strategy: :summarize,
+        max_turns: 10,
+        budget: %{
+          context_window_tokens: 128_000,
+          max_output_tokens: 8_192,
+          safety_margin_tokens: 1_024
+        },
+        max_tool_iterations: 5,
+        tools: [],
+        summarization: %{}
+      })
+
       rag_config(%{
         retrieve: fn _query, _options ->
           {:ok, %{documents: []}}
@@ -379,6 +392,37 @@ defmodule Hayata.AgentDSLTest do
       })
 
     assert decision == {:next, :process, "test"}
+  end
+
+  test "generates conversation configuration" do
+    config = ConfiguredTestAgent.config()
+
+    assert config.conversation == %{
+             strategy: :summarize,
+             max_turns: 10,
+             budget: %{
+               context_window_tokens: 128_000,
+               max_output_tokens: 8_192,
+               safety_margin_tokens: 1_024
+             },
+             max_tool_iterations: 5,
+             tools: [],
+             summarization: %{}
+           }
+  end
+
+  test "preserves nested conversation configuration" do
+    config = ConfiguredTestAgent.config()
+
+    assert config.conversation.budget.context_window_tokens == 128_000
+    assert config.conversation.budget.max_output_tokens == 8_192
+    assert config.conversation.budget.safety_margin_tokens == 1_024
+  end
+
+  test "omits conversation configuration when not configured" do
+    config = TestAgent.config()
+
+    refute Map.has_key?(config, :conversation)
   end
 
   defp await_result(agent_sup_pid, attempts \\ 20)

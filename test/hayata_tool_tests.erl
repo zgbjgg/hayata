@@ -307,6 +307,50 @@ validate_registry_accepts_normalized_required_property_test() ->
         hayata_tool:validate_registry([Tool])
     ).
 
+execute_rejects_non_object_nested_argument_test() ->
+    Tool = (weather_tool())#{
+        parameters => #{
+            type => object,
+            properties => #{
+                location => #{
+                    type => object,
+                    properties => #{
+                        city => #{type => string}
+                    },
+                    required => [<<"city">>]
+                }
+            }
+        }
+    },
+
+    ?assertEqual(
+        {error, {
+            invalid_arguments,
+            {invalid_type, <<"location">>, object}
+        }},
+        hayata_tool:execute(
+            <<"get_weather">>,
+            #{location => <<"Puebla">>},
+            [Tool]
+        )
+    ).
+
+execute_rejects_duplicate_normalized_arguments_test() ->
+    ?assertEqual(
+        {error, {
+            invalid_arguments,
+            {duplicate_argument, <<"city">>}
+        }},
+        hayata_tool:execute(
+            <<"get_weather">>,
+            #{
+                city => <<"Puebla">>,
+                <<"city">> => <<"CDMX">>
+            },
+            [weather_tool()]
+        )
+    ).
+
 -spec weather_tool() -> map().
 weather_tool() ->
     #{

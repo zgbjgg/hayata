@@ -976,6 +976,172 @@ run_executes_rag_through_tool_handler_test() ->
         error(rag_tool_result_not_received)
     end.
 
+run_with_trace_preserves_complete_turn_test() ->
+    Question = #{
+        role => user,
+        content => [#{type => text, text => <<"Hello">>}]
+    },
+    Response = text_response(<<"Hi">>),
+    LLM = fun(_Request) -> {ok, Response} end,
+
+    {ok, Result} = hayata_tool_loop:run_with_trace(
+        LLM,
+        #{messages => [Question]},
+        [],
+        3
+    ),
+
+    ?assertEqual(
+        [Question, maps:get(message, Response)],
+        maps:get(turn_messages, Result)
+    ).
+
+run_with_trace_preserves_completed_tool_sequence_on_error_test() ->
+    Question = #{
+        role => user,
+        content => [#{type => text, text => <<"Weather?">>}]
+    },
+    Tool = weather_tool(),
+    Parent = self(),
+
+    LLM = fun(Request) ->
+        case length(maps:get(messages, Request)) of
+            1 ->
+                {ok, tool_call_response()};
+            _ ->
+                Parent ! second_call,
+                {error, provider_unavailable}
+        end
+    end,
+
+    {error, {llm_failed, provider_unavailable}, Trace} =
+        hayata_tool_loop:run_with_trace(
+            LLM,
+            #{messages => [Question]},
+            [Tool],
+            3
+        ),
+
+    [Question, AssistantMessage, ToolMessage] =
+        maps:get(turn_messages, Trace),
+
+    ?assertEqual(assistant, maps:get(role, AssistantMessage)),
+    ?assertEqual(tool, maps:get(role, ToolMessage)),
+    ?assertEqual([], maps:get(pending_tool_calls, Trace)).
+
+run_with_trace_excludes_pending_tool_calls_test() ->
+    Question = #{
+        role => user,
+        content => [#{type => text, text => <<"Weather?">>}]
+    },
+    LLM = fun(_Request) -> {ok, tool_call_response()} end,
+
+    {error, max_iterations_reached, Trace} =
+        hayata_tool_loop:run_with_trace(
+            LLM,
+            #{messages => [Question]},
+            [weather_tool()],
+            1
+        ),
+
+    ?assertEqual([Question], maps:get(turn_messages, Trace)),
+    ?assertEqual(
+        1,
+        length(maps:get(pending_tool_calls, Trace))
+    ).
+
+run_with_trace_rejects_user_message_without_content_test() ->
+    LLM = fun(_Request) ->
+        error(llm_should_not_be_called)
+    end,
+
+    Question = #{role => user},
+
+    ?assertMatch(
+        {error, invalid_request, _},
+        hayata_tool_loop:run_with_trace(
+            LLM,
+            #{messages => [Question]},
+            [],
+            3
+        )
+    ).
+
+run_with_trace_preserves_latest_validation_result_test() ->
+    Question = #{
+        role => user,
+        content => [#{type => text, text => <<"Weather?">>}]
+    },
+    ValidationResult = #{
+        input_tokens => 250,
+        available_input_tokens => 1000,
+        source => estimated
+    },
+    Validator = fun(_Request) ->
+        {ok, ValidationResult}
+    end,
+    LLM = fun(Request) ->
+        case length(maps:get(messages, Request)) of
+            1 ->
+                {ok, tool_call_response()};
+            _ ->
+                {ok, text_response(<<"It is 22 degrees.">>)}
+        end
+    end,
+
+    {ok, Result} = hayata_tool_loop:run_with_trace(
+        LLM,
+        #{messages => [Question]},
+        [weather_tool()],
+        3,
+        Validator
+    ),
+
+    ?assertEqual(
+        ValidationResult,
+        maps:get(validation_result, Result)
+    ).
+
+run_with_trace_preserves_latest_validation_result_across_iterations_test() ->
+    Question = #{
+        role => user,
+        content => [#{type => text, text => <<"Weather?">>}]
+    },
+    FirstResult = #{input_tokens => 250, source => estimated},
+    LatestResult = #{input_tokens => 500, source => estimated},
+    ValidationCount = make_ref(),
+
+    Validator = fun(_Request) ->
+        case get(ValidationCount) of
+            undefined ->
+                put(ValidationCount, 1),
+                {ok, FirstResult};
+            _ ->
+                {ok, LatestResult}
+        end
+    end,
+
+    LLM = fun(Request) ->
+        case length(maps:get(messages, Request)) of
+            1 -> {ok, tool_call_response()};
+            3 -> {ok, tool_call_response()};
+            _ -> {ok, text_response(<<"Done.">>)}
+        end
+    end,
+
+    {ok, Result} = hayata_tool_loop:run_with_trace(
+        LLM,
+        #{messages => [Question]},
+        [weather_tool()],
+        4,
+        Validator
+    ),
+
+    ?assertEqual(
+        LatestResult,
+        maps:get(validation_result, Result)
+    ).
+
 -spec request() -> map().
 request() ->
     #{
