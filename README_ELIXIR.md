@@ -668,7 +668,139 @@ Enable conversation memory in the DSL:
 conversation_memory true
 ```
 
-When enabled, Hayata carries the `messages` entry from the current shared state into the next invocation. Other state entries are reset to their configured initial values. This is not a vector or semantic memory system and does not independently guarantee persistence across agent or VM restarts. The application remains responsible for building and updating `messages` in the format expected by its LLM adapter.
+When enabled, Hayata carries the `messages` entry from the current shared state into the next invocation. Other state entries are reset to their configured initial values.
+
+This is not a vector or semantic memory system and does not independently guarantee persistence across agent or VM restarts. The application remains responsible for building and updating `messages` in the format expected by its LLM adapter.
+
+## Conversation Management
+
+Conversation Management provides configurable handling of conversation messages when nodes invoke the LLM through `context.hayata_conversation`.
+
+Configure it globally in the agent DSL:
+
+```elixir
+defmodule MyApp.SupportAgent do
+  use Hayata.Agent
+
+  agent do
+    id "support_agent"
+
+    llm %{
+      adapter: MyApp.LLMAdapter,
+      model: "my-model"
+    }
+
+    conversation_memory true
+
+    conversation %{
+      strategy: :summarize,
+      max_turns: 10,
+      budget: %{
+        context_window_tokens: 128_000,
+        max_output_tokens: 8_192,
+        safety_margin_tokens: 1_024
+      },
+      max_tool_iterations: 5,
+      tools: [],
+      summarization: %{}
+    }
+
+    # Nodes and decision policy...
+  end
+end
+```
+
+The `conversation` expression is optional. Agents without it retain the existing behavior and do not receive the default two-argument conversation capability.
+
+### Strategies
+
+The `strategy` option controls how conversation history is managed:
+
+| Strategy | Description |
+|---|---|
+| `:none` | Does not apply conversation history reduction. |
+| `:sliding_window` | Retains the most recent conversation turns within the configured limits. |
+| `:summarize` | Summarizes older conversation history while retaining recent messages. |
+
+### Options
+
+| Option | Description |
+|---|---|
+| `strategy` | History management strategy. |
+| `max_turns` | Maximum number of recent conversation turns to retain. |
+| `budget` | Token budget configuration for the conversation. |
+| `max_tool_iterations` | Maximum number of tool-calling iterations. |
+| `tools` | Default tool definitions available to the conversation. |
+| `summarization` | Summarization configuration. |
+
+The `budget` map requires:
+
+| Field | Description |
+|---|---|
+| `context_window_tokens` | Model context window size in tokens. |
+| `max_output_tokens` | Maximum tokens reserved for generated output. |
+| `safety_margin_tokens` | Additional token allowance reserved as a safety margin. |
+
+Token counting uses estimates rather than provider-specific exact tokenization.
+
+### Using Conversation from a node
+
+When an LLM and global conversation configuration are available, nodes receive `context.hayata_conversation`.
+
+The default capability accepts the current messages and a normalized question:
+
+```elixir
+node "answer", context do
+  messages = Map.get(context.state, :messages, [])
+
+  question = %{
+    role: :user,
+    content: [
+      %{type: :text, text: context.input}
+    ]
+  }
+
+  context.hayata_conversation.(messages, question)
+end
+```
+
+The conversation execution handles the LLM interaction and normalizes its result into a state-update map. The node can return that map directly; the runtime remains responsible for applying the updates to the agent state.
+
+### Per-call overrides
+
+A node can override global conversation options by using the three-argument capability:
+
+```elixir
+node "answer", context do
+  messages = Map.get(context.state, :messages, [])
+
+  question = %{
+    role: :user,
+    content: [
+      %{type: :text, text: context.input}
+    ]
+  }
+
+  context.hayata_conversation.(
+    messages,
+    question,
+    %{
+      strategy: :sliding_window,
+      budget: %{
+        max_output_tokens: 4_096
+      }
+    }
+  )
+end
+```
+
+Overrides are merged with the global configuration. Nested maps are merged recursively, and explicitly supplied override values take precedence over global values.
+
+The current `conversation_summary` is obtained from the agent context and takes precedence over any summary supplied through configuration overrides.
+
+The two-argument capability uses the global configuration. The three-argument capability accepts per-call overrides.
+
+Conversation Management is opt-in: nodes decide when to invoke it and what messages and question to provide. It does not automatically intercept every LLM call or change the agent's decision policy.
 
 ## Build and test
 
