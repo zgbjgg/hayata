@@ -742,7 +742,7 @@ The `budget` map requires:
 | `max_output_tokens` | Maximum tokens reserved for generated output. |
 | `safety_margin_tokens` | Additional token allowance reserved as a safety margin. |
 
-Token counting uses estimates rather than provider-specific exact tokenization.
+Token counting uses the adapter's count_tokens/2 callback when available. Otherwise, Hayata uses an internal token estimate.
 
 ### Using Conversation from a node
 

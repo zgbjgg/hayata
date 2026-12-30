@@ -591,7 +591,7 @@ Conversation Management supports three strategies:
 - `sliding_window`: keeps a limited window of recent conversation turns.
 - `summarize`: incrementally summarizes older messages to preserve relevant context.
 
-The token budget controls the context window, maximum output tokens, and safety margin. Token usage is estimated.
+The token budget controls the context window, maximum output tokens, and safety margin. Token counting uses the adapter's count_tokens/2 callback when available. Otherwise, Hayata uses an internal token estimate.
 
 When an LLM is configured, nodes can access the `hayata_conversation` capability through their execution context. They explicitly decide when to invoke it and provide the current messages and a normalized question:
 
