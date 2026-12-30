@@ -357,7 +357,7 @@ run_preserves_new_summary_when_budget_validation_fails_test() ->
     ],
     Question = user_message(<<"New question">>),
     PreviousSummary = <<"Previous summary.">>,
-    UpdatedSummary = binary:copy(<<"Updated summary ">>, 100),
+    UpdatedSummary = binary:copy(<<"Updated summary ">>, 500),
 
     LLM = fun(Request) ->
         Messages = maps:get(messages, Request),
@@ -385,7 +385,7 @@ run_preserves_new_summary_when_budget_validation_fails_test() ->
             max_turns => 1,
             conversation_summary => PreviousSummary,
             budget => #{
-                context_window_tokens => 300,
+                context_window_tokens => 1000,
                 max_output_tokens => 100,
                 safety_margin_tokens => 50
             }
