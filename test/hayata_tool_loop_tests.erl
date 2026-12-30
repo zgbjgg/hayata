@@ -1080,8 +1080,13 @@ run_with_trace_preserves_latest_validation_result_test() ->
     Validator = fun(_Request) ->
         {ok, ValidationResult}
     end,
-    LLM = fun(_Request) ->
-        {ok, tool_call_response()}
+    LLM = fun(Request) ->
+        case length(maps:get(messages, Request)) of
+            1 ->
+                {ok, tool_call_response()};
+            _ ->
+                {ok, text_response(<<"It is 22 degrees.">>)}
+        end
     end,
 
     {ok, Result} = hayata_tool_loop:run_with_trace(
