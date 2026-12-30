@@ -41,7 +41,10 @@ count(Config, Request)
                 {ok, Tokens} ->
                     {ok, #{tokens => Tokens, source => adapter}};
                 error ->
-                    estimate(Messages)
+                    estimate(
+                        Messages,
+                        maps:get(tools, Request, [])
+                    )
             end;
         _Other ->
             {error, invalid_request}
@@ -135,15 +138,19 @@ call_adapter_counter(Adapter, Request, ProviderConfig) ->
             error
     end.
 
--spec estimate([map()]) ->
+-spec estimate([map()], [map()]) ->
     {ok, #{tokens := non_neg_integer(), source := estimated}}.
-estimate(Messages) ->
-    Tokens = lists:sum([
+estimate(Messages, Tools) ->
+    MessageTokens = lists:sum([
         ?MESSAGE_OVERHEAD + estimate_term(Message)
         || Message <- Messages
     ]),
+    ToolTokens = estimate_term(Tools),
 
-    {ok, #{tokens => Tokens, source => estimated}}.
+    {ok, #{
+        tokens => MessageTokens + ToolTokens,
+        source => estimated
+    }}.
 
 -spec estimate_term(term()) -> non_neg_integer().
 estimate_term(Value) when is_binary(Value) ->

@@ -110,6 +110,33 @@ validate_rejects_invalid_budget_test() ->
         InvalidBudgets
     ).
 
+count_estimates_tool_definitions_test() ->
+    Request = request(),
+    Tools = [
+        #{
+            name => <<"search">>,
+            description => binary:copy(<<"a">>, 300),
+            parameters => #{
+                type => object,
+                properties => #{}
+            }
+        }
+    ],
+
+    {ok, WithoutTools} = hayata_token_budget:count(
+        #{},
+        Request
+    ),
+    {ok, WithTools} = hayata_token_budget:count(
+        #{},
+        Request#{tools => Tools}
+    ),
+
+    ?assert(
+        maps:get(tokens, WithTools) >
+        maps:get(tokens, WithoutTools)
+    ).
+
 -spec request() -> map().
 request() ->
     #{

@@ -476,6 +476,52 @@ run_preserves_summary_when_options_are_invalid_test() ->
         maps:get(messages, Result)
     ).
 
+run_rejects_context_window_exceeded_by_tools_test() ->
+    Question = user_message(<<"Question">>),
+    Parent = self(),
+    Tool = #{
+        name => <<"search">>,
+        description => binary:copy(<<"a">>, 300),
+        parameters => #{
+            type => object,
+            properties => #{}
+        },
+        handler => fun(_Arguments) -> ok end
+    },
+    LLM = fun(_Request) ->
+        Parent ! llm_was_called,
+        {ok, response(<<"Answer">>)}
+    end,
+
+    Result = hayata_conversation:run(
+        LLM,
+        #{},
+        [],
+        Question,
+        options(#{
+            tools => [Tool],
+            budget => #{
+                context_window_tokens => 100,
+                max_output_tokens => 60,
+                safety_margin_tokens => 10
+            }
+        })
+    ),
+
+    ?assertMatch(
+        {context_window_exceeded, _},
+        maps:get(conversation_error, Result)
+    ),
+    ?assertEqual([Question], maps:get(messages, Result)),
+    ?assertEqual(undefined, maps:get(response, Result)),
+
+    receive
+        llm_was_called ->
+            error(llm_should_not_have_been_called)
+    after 0 ->
+        ok
+    end.
+
 -spec options() -> map().
 options() ->
     options(#{}).

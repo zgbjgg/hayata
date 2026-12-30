@@ -196,29 +196,44 @@ prepare_request(
     SelectedMessages = maps:get(messages, Selection),
     ContextMessages = add_summary(Summary, SelectedMessages),
     RequestMessages = ContextMessages ++ [Question],
-    Request = #{messages => RequestMessages},
+    Tools = maps:get(tools, Options, []),
 
-    case hayata_token_budget:validate(
-        LLMConfig,
-        Request,
-        maps:get(budget, Options)
-    ) of
-        {ok, BudgetResult} ->
-            execute_request(
-                LLM,
-                Messages,
-                Question,
-                Summary,
+    case tool_definitions(Tools) of
+        {ok, Definitions} ->
+            Request = add_tool_definitions(
+                #{messages => RequestMessages},
+                Definitions
+            ),
+
+            case hayata_token_budget:validate(
+                LLMConfig,
                 Request,
-                BudgetResult,
-                Options
-            );
+                maps:get(budget, Options)
+            ) of
+                {ok, BudgetResult} ->
+                    execute_request(
+                        LLM,
+                        Messages,
+                        Question,
+                        Summary,
+                        Request,
+                        BudgetResult,
+                        Options
+                    );
+                {error, Reason} ->
+                    error_state(
+                        Messages,
+                        Question,
+                        Summary,
+                        Reason
+                    )
+            end;
         {error, Reason} ->
             error_state(
                 Messages,
                 Question,
                 Summary,
-                Reason
+                {invalid_tools, Reason}
             )
     end.
 
@@ -367,3 +382,15 @@ valid_summary(Options) ->
         _ ->
             undefined
     end.
+
+-spec tool_definitions(list()) -> {ok, [map()]} | {error, term()}.
+tool_definitions([]) ->
+    {ok, []};
+tool_definitions(Tools) ->
+    hayata_tool:definitions(Tools).
+
+-spec add_tool_definitions(map(), [map()]) -> map().
+add_tool_definitions(Request, []) ->
+    Request;
+add_tool_definitions(Request, Definitions) ->
+    maps:put(tools, Definitions, Request).
