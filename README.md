@@ -560,6 +560,60 @@ is not a vector or semantic memory system, and it does not by itself
 provide a durable conversation store or guarantee that conversation
 history survives an agent or VM restart.
 
+## Conversation Management
+
+Hayata provides an opt-in Conversation Management capability for nodes that need to interact with an LLM using an existing conversation history.
+
+Configure it globally in the agent configuration:
+
+```erlang
+Config = #{
+    id => support_agent,
+    state => #{messages => []},
+    nodes => Nodes,
+    decision_policy => DecisionPolicy,
+    llm => LLM,
+    conversation => #{
+        strategy => summarize,
+        max_turns => 10,
+        budget => #{
+            context_window_tokens => 128000,
+            max_output_tokens => 8192,
+            safety_margin_tokens => 1024
+        }
+    }
+}.
+```
+
+Conversation Management supports three strategies:
+
+- `none`: sends the conversation without applying history reduction.
+- `sliding_window`: keeps a limited window of recent conversation turns.
+- `summarize`: incrementally summarizes older messages to preserve relevant context.
+
+The token budget controls the context window, maximum output tokens, and safety margin. Token usage is estimated.
+
+When an LLM is configured, nodes can access the `hayata_conversation` capability through their execution context. They explicitly decide when to invoke it and provide the current messages and a normalized question:
+
+```erlang
+Conversation = maps:get(hayata_conversation, Context),
+Messages = maps:get(messages, Context, []),
+Question = #{
+    role => user,
+    content => [
+        #{type => text, text => <<"How can I track my shipment?">>}
+    ]
+},
+
+Conversation(Messages, Question, #{}).
+```
+
+The capability handles the LLM interaction and returns a state-update map containing the updated messages, response, summary, and execution metadata. The runtime applies that update to the agent state.
+
+Per-call options can override the global configuration. Nested maps are merged recursively, and the current `conversation_summary` from the agent state takes precedence over configured summaries.
+
+Conversation Management is independent of `conversation_memory`: the former manages how conversation context is prepared and processed, while the latter controls whether the `messages` entry is preserved between agent invocations.
+
 ## Invocation API
 
 Hayata supports asynchronous agent invocations with optional result
